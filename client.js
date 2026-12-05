@@ -257,12 +257,15 @@ window.__ModuleLoader__.load({
         ),
 
         h('div', card,
-          h('div', label, '这些不会自己跑（先说清，别指望）'),
-          h('div', { style: { fontSize: 12, lineHeight: '20px', opacity: 0.8 } },
-            h('div', null, '· 评论 / @ 人：抖音会弹安全验证，验证码我点不了——需要你手动过一次，过一次后能连续操作。'),
-            h('div', null, '· 发视频 / 刷推荐：v1 没注册成工具，只能手动跑 tools/douyin 里的脚本。'),
-            h('div', null, '· 群发、刷量：不做，也不该做。'),
-            h('div', null, '· 私信：这个可以全自动（发、读、图片/表情）。')
+          h('div', label, '使用说明（看一遍再用）'),
+          h('div', { style: { fontSize: 12, lineHeight: '20px', opacity: 0.82 } },
+            h('div', { style: { marginBottom: 6, fontWeight: 600 } }, '定位：一个更好用的自动化聊天窗口。'),
+            h('div', { style: { marginBottom: 8, opacity: 0.85 } }, '下面这些功能都有，但都不是自动去做的——必须你明确下指令，我才会动手。'),
+            h('div', null, '· 私信（发、读、图片、表情）：可以全自动，有新消息会叫醒会话。'),
+            h('div', null, '· 评论 / @ 人：第一次会被安全验证拦住，需要你手动过一次；之后能连续操作。仍然要你下令才做。'),
+            h('div', null, '· 刷视频 / 推视频 / 发视频：靠脚本执行，必须你下令。'),
+            h('div', null, '· 群发、刷量：不做。'),
+            h('div', { style: { marginTop: 8, opacity: 0.85 } }, '一句话：能干的事不少，但没有一件是我自己就去干的。')
           )
         ),
         h('div', card,
