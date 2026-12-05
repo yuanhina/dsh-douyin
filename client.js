@@ -257,6 +257,15 @@ window.__ModuleLoader__.load({
         ),
 
         h('div', card,
+          h('div', label, '这些不会自己跑（先说清，别指望）'),
+          h('div', { style: { fontSize: 12, lineHeight: '20px', opacity: 0.8 } },
+            h('div', null, '· 评论 / @ 人：抖音会弹安全验证，验证码我点不了——需要你手动过一次，过一次后能连续操作。'),
+            h('div', null, '· 发视频 / 刷推荐：v1 没注册成工具，只能手动跑 tools/douyin 里的脚本。'),
+            h('div', null, '· 群发、刷量：不做，也不该做。'),
+            h('div', null, '· 私信：这个可以全自动（发、读、图片/表情）。')
+          )
+        ),
+        h('div', card,
           h('div', label, '最近操作'),
           (st && st.recent && st.recent.length)
             ? h('div', null, ...st.recent.map((o, i) => h('div', {
