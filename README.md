@@ -19,7 +19,7 @@ DSH ──工具调用──> 插件 ──CDP 点击──> 可见 Edge 窗口 
 | `douyin_inbox_check` | 手动抓一次新私信 |
 | `douyin_peer_list` / `douyin_peer_bind` / `douyin_peer_unbind` | 锁定/解除会话对象 |
 | `douyin_cookie_refresh` | 把浏览器登录态同步成 cookie 文件（读信要用）|
-| `douyin_window` | 起/关那个带调试端口的窗口 |
+| `douyin_window` | 起/关那个带调试端口的窗口（起窗后会自动预热消息面板）|
 
 **收件箱**：插件定时抓新私信（间隔可调，默认 10 秒），有新消息就以「**显示名**在抖音说：…」的形式推进会话，让 agent 醒过来。显示名在设置页里填（默认「对方」）。
 
@@ -62,6 +62,10 @@ npm install .\dsh-douyin      # 或在 package.json 里写 "@local/dsh-douyin": 
 cd tools\douyin
 python -m pip install -r requirements.txt
 ```
+
+## 窗口保活
+
+设置页可填「窗口保活」分钟数（默认 30）：每次发信/读信后把自动关窗时间往后推，避免「隔一会儿再说话」时要重新冷启动。填 0 表示用完就关。
 
 ## 数据与日志
 

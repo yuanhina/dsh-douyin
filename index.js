@@ -24,7 +24,7 @@ export const name = 'dsh-douyin'
 export const inject = ['webServer', 'tools']
 export const optional = ['agents']
 
-export const PLUGIN_VERSION = '1.0.0'
+export const PLUGIN_VERSION = '1.0.2'
 
 /** 已注册工具名（状态页用来核对工具真的挂上了） */
 const REGISTERED = []
@@ -34,6 +34,19 @@ const CFG_FILE = path.join(HOME, 'config.json')
 const OPS_FILE = path.join(HOME, 'ops.jsonl')
 const TMP = path.join(HOME, 'tmp')
 const INBOX = path.join(HOME, 'inbox.jsonl')
+
+/** 把空闲关窗的时间往后推（和脚本用的是同一个文件） */
+function touchKeepAlive(cfg = readConfig()) {
+  const minutes = Number(cfg.keepAliveMinutes)
+  if (!Number.isFinite(minutes) || minutes <= 0) return false
+  try {
+    const wsRoot = path.dirname(path.dirname(toolsDir(cfg)))   // tools/douyin → 工作区根
+    const file = path.join(wsRoot, '_douyin', '.keep-until')
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, String(Date.now() + minutes * 60000), 'utf8')
+    return true
+  } catch { return false }
+}
 const INBOUND_STATE = path.join(HOME, 'inbound-state.json')
 
 const PLUGIN_ROOT = path.dirname(fileURLToPath(import.meta.url))
@@ -49,6 +62,7 @@ const DEFAULTS = {
   peer: null,        // { uid, nick, lockedAt } —— 锁定的会话对象，uid 和昵称一起存
   allowSend: true,
   autoStartWindow: true,
+  keepAliveMinutes: 30,     // 每次发/读之后把窗口保活到多久（0 = 不保活）
   inbound: { enabled: true, everyMs: 10000, wakeSession: '', label: '对方' }   // 收件箱：定时抓新私信并叫醒会话；label=他显示成谁
 }
 
@@ -245,6 +259,7 @@ async function statusSnapshot() {
     login: await browserLogin((readConfig()).port),
     peer: currentPeer(),
     inbound: readConfig().inbound,
+    keepAliveMinutes: readConfig().keepAliveMinutes,
     inbox: (() => { try { return { lines: fs.readFileSync(INBOX, 'utf8').split('\n').filter(Boolean).length, lastAt: (readJson(INBOUND_STATE, {}) || {}).lastAt || '' } } catch { return { lines: 0, lastAt: '' } } })(),
     recent: recentOps(5)
   }
@@ -516,6 +531,7 @@ function toolSend({ text, to, why }) {
   if (!nick) return { ok: false, error: 'no-recipient', hint: '还没锁定会话对象：设置页里填 uid + 昵称绑定一次。' }
   const reason = String(why || '').trim() || '用户要求发这条私信'
   return runScript('dm.mjs', [body, nick, String(cfg.port), '--why', reason], { timeoutMs: 200_000 }).then((r) => {
+    if (r.ok) touchKeepAlive(cfg)
     logOp({ op: 'dm.send', to: nick, ok: r.ok, chars: body.length, error: r.error || '' })
     return r.ok ? { ok: true, data: { to: nick, sent: true, detail: r } } : r
   })
@@ -530,6 +546,7 @@ function toolRead({ limit }) {
     const convs = locked && locked.uid ? r.data.conversations.filter((c) => c.uid === locked.uid) : r.data.conversations
     const flat = []
     for (const c of convs) for (const m of c.messages) flat.push({ ...m, peer: locked ? locked.nick : c.uid })
+    touchKeepAlive(cfg)
     logOp({ op: 'dm.read', ok: true, conversations: convs.length, count: flat.length })
     return { ok: true, messages: flat, conversations: convs.map((c) => ({ uid: c.uid, nick: locked && locked.uid === c.uid ? locked.nick : '', lastAt: c.lastAt, lastText: c.lastText })) }
   })
@@ -580,6 +597,15 @@ function toolWindow({ action }) {
       clearTimeout(timer)
       const up = portOpen(cfg.port)
       logOp({ op: 'window.' + act, ok: up, port: up })
+      if (up && act === 'open') {
+        // 预热：用干跑把「消息面板 + 会话」先点开，真实发送就不用再等导航
+        const locked = currentPeer(cfg)
+        if (locked) {
+          runScript('dm.mjs', ['__warm__', locked.nick, String(cfg.port), '--dry', '--why', '起窗后预热面板'], { timeoutMs: 120_000 })
+            .then(() => { logOp({ op: 'window.warmup', ok: true }) ; touchKeepAlive(cfg) })
+            .catch(() => { logOp({ op: 'window.warmup', ok: false }) })
+        }
+      }
       resolve(up
         ? { ok: true, data: { action: act, portOpen: true } }
         : { ok: false, error: 'port-unavailable', hint: (err || out).slice(0, 200) || `端口 ${cfg.port} 没起来` })
@@ -718,10 +744,11 @@ export function apply(ctx) {
       for await (const chunk of req) raw += chunk
       let body = {}
       try { body = JSON.parse(raw || '{}') } catch { return send(400, { ok: false, error: 'bad json' }) }
-      const allow = ['port', 'edgePath', 'toolsDir', 'allowSend', 'autoStartWindow']
+      const allow = ['port', 'edgePath', 'toolsDir', 'allowSend', 'autoStartWindow', 'keepAliveMinutes']
       const patch = {}
       for (const k of allow) if (Object.hasOwn(body, k)) patch[k] = body[k]
       if (patch.port !== undefined) patch.port = Number(patch.port) || 9222
+      if (patch.keepAliveMinutes !== undefined) patch.keepAliveMinutes = Math.max(0, Math.min(600, Number(patch.keepAliveMinutes) || 0))
       const next = writeConfig(patch)
       send(200, { ok: true, config: next })
     }

@@ -61,6 +61,7 @@ window.__ModuleLoader__.load({
       const [inbEvery, setInbEvery] = useState(5)
       const [inbOn, setInbOn] = useState(true)
       const [inbLabel, setInbLabel] = useState('对方')
+      const [keepAlive, setKeepAlive] = useState(30)
 
       const load = async () => {
         const d = await getStatus()
@@ -69,6 +70,9 @@ window.__ModuleLoader__.load({
           setInbEvery(Math.max(5, Math.round((Number(d.inbound.everyMs) || 10000) / 1000)))
           setInbOn(d.inbound.enabled !== false)
           setInbLabel(String(d.inbound.label || '对方'))
+        }
+        if (d && d.keepAliveMinutes !== undefined) {
+          setKeepAlive(Number(d.keepAliveMinutes) || 0)
         }
         if (d && d.config) {
           setPort(d.config.port)
@@ -88,7 +92,7 @@ window.__ModuleLoader__.load({
 
       const save = async () => {
         setBusy(true)
-        const r = await post('/config', { port, edgePath, allowSend })
+        const r = await post('/config', { port, edgePath, allowSend, keepAliveMinutes: Math.max(0, Math.min(600, Number(keepAlive) || 0)) })
         setNote(r.ok ? '设置已保存' : ('失败：' + (r.error || '')))
         await load(); setBusy(false)
       }
@@ -187,6 +191,13 @@ window.__ModuleLoader__.load({
                 h('input', { type: 'checkbox', checked: allowSend, onChange: (e) => setAllowSend(e.target.checked) }),
                 '允许发私信'
               ),
+              h('span', { style: { fontSize: 11, opacity: 0.55 } }, '窗口保活'),
+              h('input', {
+                type: 'number', min: 0, max: 600, value: keepAlive,
+                onChange: (e) => setKeepAlive(Math.max(0, Math.min(600, Number(e.target.value) || 0))),
+                style: { ...inputStyle, width: 80 }
+              }),
+              h('span', { style: { fontSize: 11, opacity: 0.55 } }, '分钟'),
               h('button', { style: btnStyle(busy), onClick: save, disabled: busy }, '保存')
             )
           )
@@ -200,7 +211,7 @@ window.__ModuleLoader__.load({
             h('button', { style: btnStyle(busy), onClick: () => act('refresh-cookie'), disabled: busy }, '同步登录态'),
             h('button', { style: btnStyle(busy), onClick: () => act('read'), disabled: busy }, '读最近 10 条')
           ),
-          h('div', hint, '起的是「可见窗口 + 独立 profile」：任务栏里能看到，登录态跟日常 Edge 分开。'),
+          h('div', hint, '起的是「可见窗口 + 独立 profile」：任务栏里能看到，登录态跟日常 Edge 分开。保活 = 发/读之后窗口多久才允许自动关（0=每次用完就关）。'),
           h('div', { style: { marginTop: 10, display: 'flex', gap: 6 } },
             h('input', { style: { ...inputStyle, flex: 1 }, value: testText, onChange: (e) => setTestText(e.target.value) }),
             h('button', { style: btnStyle(busy), onClick: () => act('test-send', { text: testText }), disabled: busy }, '测试发一条')
