@@ -1,5 +1,7 @@
 # dsh-douyin
 
+当前版本 **1.3.0** · 完整更新记录见 [CHANGELOG.md](CHANGELOG.md)
+
 DSH（DeepSeek Harness）的**抖音私信通道**插件：在本机可见的 Edge 窗口里，收发私信、看图、看表情。
 
 不是抖音官方 SDK，也不走无头请求——所有动作都发生在一个**你能看见、能随时关掉**的浏览器窗口里。
@@ -98,6 +100,12 @@ python -m pip install -r requirements.txt
 ## 合规提醒
 
 这是给**个人本机使用**的工具，不是刷量/养号工具。使用前请确认用法符合抖音用户协议与当地法律；不要用于群发、骚扰、抓取他人隐私。账号风险自负。
+
+## 版本与更新
+
+- 当前版本：**1.3.0**
+- 每个版本的改动（新增/修复/已知）见 [CHANGELOG.md](CHANGELOG.md)
+- 发版流程：改 `package.json` 的 version + `index.js` 的 PLUGIN_VERSION + 补 CHANGELOG → `git tag -a vX.Y.Z -m "..."` → `git push origin vX.Y.Z`
 
 ## License
 
