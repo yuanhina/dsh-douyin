@@ -58,10 +58,16 @@ window.__ModuleLoader__.load({
       const [testText, setTestText] = useState('这是一条来自 DSH 抖音插件的测试消息')
       const [msgs, setMsgs] = useState(null)
       const [peers, setPeers] = useState(null)
+      const [inbEvery, setInbEvery] = useState(5)
+      const [inbOn, setInbOn] = useState(true)
 
       const load = async () => {
         const d = await getStatus()
         setSt(d)
+        if (d && d.inbound) {
+          setInbEvery(Math.max(5, Math.round((Number(d.inbound.everyMs) || 10000) / 1000)))
+          setInbOn(d.inbound.enabled !== false)
+        }
         if (d && d.config) {
           setPort(d.config.port)
           setEdgePath(d.config.edgePath || '')
@@ -70,6 +76,13 @@ window.__ModuleLoader__.load({
       }
       useEffect(() => { load() }, [])
       useEffect(() => { if (!note) return; const t = setTimeout(() => setNote(''), 6000); return () => clearTimeout(t) }, [note])
+
+      const saveInbox = async () => {
+        setBusy(true)
+        const r = await post('/action', { action: 'inbound', inbound: { enabled: inbOn, everyMs: Math.max(5, Number(inbEvery) || 5) * 1000 } })
+        setNote(r.ok ? ('收件箱：' + (inbOn ? '开' : '关') + '，每 ' + Math.max(5, Number(inbEvery) || 5) + ' 秒抓一次') : ('失败：' + (r.error || '')))
+        await load(); setBusy(false)
+      }
 
       const save = async () => {
         setBusy(true)
@@ -201,6 +214,26 @@ window.__ModuleLoader__.load({
                   : h('div', { style: { fontSize: 12, opacity: 0.5 } }, '没有消息')
               )
             : null
+        ),
+
+        h('div', card,
+          h('div', label, '收件箱（你发抖音 → 叫醒我）'),
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' } },
+            h('label', { style: { fontSize: 12, display: 'flex', alignItems: 'center', gap: 6 } },
+              h('input', { type: 'checkbox', checked: inbOn, onChange: (e) => setInbOn(e.target.checked) }),
+              '开启'
+            ),
+            h('span', { style: { fontSize: 11, opacity: 0.55 } }, '间隔'),
+            h('input', {
+              type: 'number', min: 5, max: 600, value: inbEvery,
+              onChange: (e) => setInbEvery(Math.max(5, Math.min(600, Number(e.target.value) || 5))),
+              style: { ...inputStyle, width: 90 }
+            }),
+            h('span', { style: { fontSize: 11, opacity: 0.55 } }, '秒'),
+            h('button', { style: btnStyle(busy), onClick: saveInbox, disabled: busy }, '保存'),
+            h('button', { style: btnStyle(busy), onClick: () => act('inbox-check'), disabled: busy }, '立即抓一次')
+          ),
+          h('div', hint, '改完立即生效（不用重启）。收件箱已收 ' + ((st && st.inbox && st.inbox.lines) || 0) + ' 条，最后一条 ' + String((st && st.inbox && st.inbox.lastAt) || '—').slice(0, 19).replace('T', ' '))
         ),
 
         h('div', card,

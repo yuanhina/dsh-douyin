@@ -478,17 +478,17 @@ async function inboundOnce(ctx, { first = false } = {}) {
 
 /** 启动收件箱轮询 */
 function startInbox(ctx) {
-  const cfg = readConfig()
-  const every = Math.max(5000, Number((cfg.inbound && cfg.inbound.everyMs) || 10000))
+  // 每轮重新读间隔：设置页改完立刻生效，不用重启
+  const everyMs = () => Math.max(5000, Number((readConfig().inbound && readConfig().inbound.everyMs) || 10000))
   let stopped = false
   let timer = null
   const tick = async () => {
     if (stopped) return
     try { await inboundOnce(ctx) } catch { /* 下一轮再说 */ }
-    if (!stopped) timer = setTimeout(tick, every)
+    if (!stopped) timer = setTimeout(tick, everyMs())
   }
   // 首轮只对齐时间点，避免把历史消息全轰进会话
-  inboundOnce(ctx, { first: true }).catch(() => {}).finally(() => { if (!stopped) timer = setTimeout(tick, every) })
+  inboundOnce(ctx, { first: true }).catch(() => {}).finally(() => { if (!stopped) timer = setTimeout(tick, everyMs()) })
   return () => { stopped = true; if (timer) clearTimeout(timer) }
 }
 
