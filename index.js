@@ -24,7 +24,7 @@ export const name = 'dsh-douyin'
 export const inject = ['webServer', 'tools']
 export const optional = ['agents']
 
-export const PLUGIN_VERSION = '2.0.0'
+export const PLUGIN_VERSION = '2.0.1'
 
 /** 已注册工具名（状态页用来核对工具真的挂上了） */
 const REGISTERED = []
@@ -601,12 +601,18 @@ function guardWindow() {
         logOp({ op: 'guard.keep', ok: true })
       }
     } catch { /* 忽略 */ }
-    // idle-close 掉线就补一个（它退出时会删 keep）
+    // idle-close 掉线就补一个（用 pid 文件判断，别用命令行匹配——会漏判导致重复起）
     try {
-      const ps = execFileSync('powershell', ['-NoProfile', '-Command',
-        "(Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" | Where-Object { $_.CommandLine -match 'idle-close' } | Measure-Object).Count"
-      ], { encoding: 'utf8', timeout: 8000 })
-      if (Number(String(ps).trim()) === 0) {
+      const wsRoot2 = path.dirname(path.dirname(toolsDir(cfg)))
+      const pidFile = path.join(wsRoot2, '_douyin', '.closer.pid')
+      let alive = false
+      try {
+        const pid = Number(String(fs.readFileSync(pidFile, 'utf8')).trim())
+        if (pid > 0) {
+          try { process.kill(pid, 0); alive = true } catch { alive = false }
+        }
+      } catch { alive = false }
+      if (!alive) {
         spawn(process.execPath, [path.join(toolsDir(cfg), 'idle-close.mjs')], {
           cwd: path.dirname(toolsDir(cfg)), detached: true, stdio: 'ignore', windowsHide: true
         }).unref()
