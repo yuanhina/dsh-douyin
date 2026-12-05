@@ -380,7 +380,7 @@ function readConversations(limit = 10) {
   if (!py) return Promise.resolve({ ok: false, error: 'python-missing', hint: '缺 tools/douyin/.venv 里的 python' })
   const n = Math.max(1, Math.min(30, Number(limit) || 10))
   return new Promise((resolve) => {
-    const child = spawn(py, [path.join(toolsDir(), 'im-http.py'), '--read', '--limit', String(n)], {
+    const child = spawn(py, [path.join(toolsDir(), 'im-http.py'), '--read', '--limit', String(n), '--include-nontext'], {
       cwd: path.dirname(toolsDir()), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true
     })
     let out = ''
@@ -401,7 +401,7 @@ function readConversations(limit = 10) {
             peerId: String(c.peer_uid || ''),
             from: m.from === 'me' ? 'me' : 'them',
             text: m.text || '',
-            kind: m.kind || 'text',
+            kind: m.kind && m.kind !== 'unsupported' ? m.kind : 'media',
             time: m.at || ''
           }))
           const last = msgs.length ? msgs[msgs.length - 1] : null
@@ -498,7 +498,7 @@ async function inboundOnce(ctx, { first = false } = {}) {
     try { fs.appendFileSync(INBOX, JSON.stringify({ at: m.time, uid: m.uid, from: 'them', text: m.text, kind: m.kind }) + '\n', 'utf8') } catch { /* 记不下不拦投递 */ }
   }
   writeJson(INBOUND_STATE, { lastAt: fresh[fresh.length - 1].time })
-  const text = fresh.map((m) => (m.text && m.text.trim()) ? m.text : '[' + (m.kind || '卡片') + '·需要我去取]').join('\n')
+  const text = fresh.map((m) => (m.text && m.text.trim()) ? m.text : '[对方发来' + (m.kind === 'media' ? '图片/表情' : (m.kind || '卡片')) + '·需要我去取]').join('\n')
   const delivered = deliverWake(ctx, text)
   logOp({ op: 'inbound', ok: delivered.ok, count: fresh.length, reason: delivered.reason || '' })
   return { ok: true, fetched: fresh.length, delivered }
@@ -562,7 +562,7 @@ async function toolRead({ limit }) {
     if (!r.ok) return r
     const convs = locked && locked.uid ? r.data.conversations.filter((c) => c.uid === locked.uid) : r.data.conversations
     const flat = []
-    for (const c of convs) for (const m of c.messages) flat.push({ ...m, peer: locked ? locked.nick : c.uid })
+    for (const c of convs) for (const m of c.messages) flat.push({ ...m, peer: locked ? locked.nick : c.uid, text: (m.text && m.text.trim()) ? m.text : '[图片/表情/卡片·需要我去取]' })
     touchKeepAlive(cfg)
     logOp({ op: 'dm.read', ok: true, conversations: convs.length, count: flat.length })
     return { ok: true, messages: flat, conversations: convs.map((c) => ({ uid: c.uid, nick: locked && locked.uid === c.uid ? locked.nick : '', lastAt: c.lastAt, lastText: c.lastText })) }
