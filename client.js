@@ -60,6 +60,7 @@ window.__ModuleLoader__.load({
       const [peers, setPeers] = useState(null)
       const [inbEvery, setInbEvery] = useState(5)
       const [inbOn, setInbOn] = useState(true)
+      const [inbLabel, setInbLabel] = useState('对方')
 
       const load = async () => {
         const d = await getStatus()
@@ -67,6 +68,7 @@ window.__ModuleLoader__.load({
         if (d && d.inbound) {
           setInbEvery(Math.max(5, Math.round((Number(d.inbound.everyMs) || 10000) / 1000)))
           setInbOn(d.inbound.enabled !== false)
+          setInbLabel(String(d.inbound.label || '对方'))
         }
         if (d && d.config) {
           setPort(d.config.port)
@@ -79,7 +81,7 @@ window.__ModuleLoader__.load({
 
       const saveInbox = async () => {
         setBusy(true)
-        const r = await post('/action', { action: 'inbound', inbound: { enabled: inbOn, everyMs: Math.max(5, Number(inbEvery) || 5) * 1000 } })
+        const r = await post('/action', { action: 'inbound', inbound: { enabled: inbOn, label: inbLabel.trim() || '对方', everyMs: Math.max(5, Number(inbEvery) || 5) * 1000 } })
         setNote(r.ok ? ('收件箱：' + (inbOn ? '开' : '关') + '，每 ' + Math.max(5, Number(inbEvery) || 5) + ' 秒抓一次') : ('失败：' + (r.error || '')))
         await load(); setBusy(false)
       }
@@ -230,10 +232,17 @@ window.__ModuleLoader__.load({
               style: { ...inputStyle, width: 90 }
             }),
             h('span', { style: { fontSize: 11, opacity: 0.55 } }, '秒'),
+            h('span', { style: { fontSize: 11, opacity: 0.55 } }, '显示名'),
+            h('input', {
+              value: inbLabel,
+              onChange: (e) => setInbLabel(e.target.value),
+              placeholder: '对方',
+              style: { ...inputStyle, width: 90 }
+            }),
             h('button', { style: btnStyle(busy), onClick: saveInbox, disabled: busy }, '保存'),
             h('button', { style: btnStyle(busy), onClick: () => act('inbox-check'), disabled: busy }, '立即抓一次')
           ),
-          h('div', hint, '改完立即生效（不用重启）。收件箱已收 ' + ((st && st.inbox && st.inbox.lines) || 0) + ' 条，最后一条 ' + String((st && st.inbox && st.inbox.lastAt) || '—').slice(0, 19).replace('T', ' '))
+          h('div', hint, '显示名决定消息前缀：「显示名 + 在抖音说：」。改完立即生效。收件箱已收 ' + ((st && st.inbox && st.inbox.lines) || 0) + ' 条，最后一条 ' + String((st && st.inbox && st.inbox.lastAt) || '—').slice(0, 19).replace('T', ' '))
         ),
 
         h('div', card,

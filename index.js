@@ -49,7 +49,7 @@ const DEFAULTS = {
   peer: null,        // { uid, nick, lockedAt } —— 锁定的会话对象，uid 和昵称一起存
   allowSend: true,
   autoStartWindow: true,
-  inbound: { enabled: true, everyMs: 10000, wakeSession: '' }   // 收件箱：定时抓新私信并叫醒会话
+  inbound: { enabled: true, everyMs: 10000, wakeSession: '', label: '对方' }   // 收件箱：定时抓新私信并叫醒会话；label=他显示成谁
 }
 
 const readJson = (file, fallback) => {
@@ -403,6 +403,12 @@ function readConversations(limit = 10) {
 
 /* ── 收件箱：定时抓新私信并叫醒会话 ─────────────────────── */
 
+/** 收件箱消息的前缀：设置里 label 决定「XX在抖音说：」 */
+function inboundLabel() {
+  const lb = String((readConfig().inbound && readConfig().inbound.label) || '').trim()
+  return lb || '对方'
+}
+
 const pickZone = () => {
   try {
     const z = Intl.DateTimeFormat().resolvedOptions().timeZone
@@ -414,7 +420,7 @@ function makeWakeMessage(text) {
   return {
     id: (globalThis.crypto && globalThis.crypto.randomUUID) ? globalThis.crypto.randomUUID() : String(Date.now()) + '-' + Math.random().toString(36).slice(2),
     role: 'user',
-    content: [{ type: 'text', text: '源在抖音说：' + text }],
+    content: [{ type: 'text', text: inboundLabel() + '在抖音说：' + text }],
     source: { kind: 'user', rpcId: 'dsh-douyin-' + Date.now(), clientTimeZone: pickZone() }
   }
 }
