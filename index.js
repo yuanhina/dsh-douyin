@@ -24,7 +24,7 @@ export const name = 'dsh-douyin'
 export const inject = ['webServer', 'tools']
 export const optional = ['agents']
 
-export const PLUGIN_VERSION = '2.0.1'
+export const PLUGIN_VERSION = '2.0.2'
 
 /** 已注册工具名（状态页用来核对工具真的挂上了） */
 const REGISTERED = []
@@ -589,6 +589,7 @@ function opsShouldInject(sessionId, messageCount) {
 
 /** 窗口守护：keep 文件在不在、idle-close 在不在；崩了记一笔（不自动反复起窗） */
 let windowWasUp = null
+let guardLastSpawn = 0
 function guardWindow() {
   const cfg = readConfig()
   const up = portOpen(cfg.port)
@@ -612,7 +613,9 @@ function guardWindow() {
           try { process.kill(pid, 0); alive = true } catch { alive = false }
         }
       } catch { alive = false }
-      if (!alive) {
+      const now = Date.now()
+      if (!alive && now - guardLastSpawn > 60_000) {
+        guardLastSpawn = now
         spawn(process.execPath, [path.join(toolsDir(cfg), 'idle-close.mjs')], {
           cwd: path.dirname(toolsDir(cfg)), detached: true, stdio: 'ignore', windowsHide: true
         }).unref()

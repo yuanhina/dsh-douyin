@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-douyin",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "private": true,
   "description": "Douyin DM channel for DSH: send/read private messages and fetch images/emoji through a visible Edge window (no headless, no credentials stored).",
   "license": "MIT",
