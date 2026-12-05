@@ -513,9 +513,18 @@ function startInbox(ctx) {
   return () => { stopped = true; if (timer) clearTimeout(timer) }
 }
 
+
+/** 发信/读信前先保证窗口在：端口不通就用 start.ps1 起（dm.mjs 自带起窗会失败）。 */
+async function ensureWindow(cfg = readConfig()) {
+  if (portOpen(cfg.port)) return { ok: true, already: true }
+  const r = await toolWindow({ action: 'open' })
+  if (!r.ok) return r
+  return { ok: true, started: true }
+}
+
 /* ── 工具本体 ─────────────────────────────────────────────── */
 
-function toolSend({ text, to, why }) {
+async function toolSend({ text, to, why }) {
   const cfg = readConfig()
   if (!cfg.allowSend) {
     return { ok: false, error: 'send-disabled', hint: '设置页里「允许发私信」是关着的；要发先开。' }
@@ -530,14 +539,15 @@ function toolSend({ text, to, why }) {
   const nick = String(asked || (locked && locked.nick) || '').trim()
   if (!nick) return { ok: false, error: 'no-recipient', hint: '还没锁定会话对象：设置页里填 uid + 昵称绑定一次。' }
   const reason = String(why || '').trim() || '用户要求发这条私信'
-  return runScript('dm.mjs', [body, nick, String(cfg.port), '--why', reason], { timeoutMs: 200_000 }).then((r) => {
-    if (r.ok) touchKeepAlive(cfg)
-    logOp({ op: 'dm.send', to: nick, ok: r.ok, chars: body.length, error: r.error || '' })
-    return r.ok ? { ok: true, data: { to: nick, sent: true, detail: r } } : r
-  })
+  const win = await ensureWindow(cfg)
+  if (!win.ok) return win
+  const r = await runScript('dm.mjs', [body, nick, String(cfg.port), '--why', reason], { timeoutMs: 200_000 })
+  if (r.ok) touchKeepAlive(cfg)
+  logOp({ op: 'dm.send', to: nick, ok: r.ok, chars: body.length, error: r.error || '', windowStarted: Boolean(win.started) })
+  return r.ok ? { ok: true, data: { to: nick, sent: true, windowStarted: Boolean(win.started), detail: r } } : r
 }
 
-function toolRead({ limit }) {
+async function toolRead({ limit }) {
   const cfg = readConfig()
   const locked = currentPeer(cfg)
   const ck = cookieState()
@@ -550,7 +560,12 @@ function toolRead({ limit }) {
     logOp({ op: 'dm.read', ok: true, conversations: convs.length, count: flat.length })
     return { ok: true, messages: flat, conversations: convs.map((c) => ({ uid: c.uid, nick: locked && locked.uid === c.uid ? locked.nick : '', lastAt: c.lastAt, lastText: c.lastText })) }
   })
-  if (!ck.exists) return refreshCookie(cfg.port).then((x) => (x.ok ? go() : Promise.resolve(x)))
+  if (!ck.exists) {
+    const win = await ensureWindow(cfg)
+    if (!win.ok) return win
+    const x = await refreshCookie(cfg.port)
+    if (!x.ok) return x
+  }
   return go()
 }
 
