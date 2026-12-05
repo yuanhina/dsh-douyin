@@ -1,0 +1,762 @@
+/**
+ * dsh-douyin v1.0.0 —— Host 半边
+ *
+ * 干什么：
+ *   把本机「可见 Edge + CDP」的抖音脚本，收成一个 DSH 插件：
+ *   ① 注册一组 douyin_* 工具（状态 / 发私信 / 读私信 / 取图片与表情）
+ *   ② 提供设置页要用的接口（/dsh-douyin/*）
+ *   ③ 工单只做「对话」这一件事：发私信、读私信、看图片表情。
+ *      不主动刷视频、不推荐、不 @ 人、不群发。
+ *
+ * 设计约束（源 2026-12-05 定）：
+ *   - 没有用户指令时，不允许自己去私聊别人；
+ *   - v1.0 只保留对话 + 看图/表情，视频相关留到下一版；
+ *   - 账号凭据不进插件、不进仓库，登录态只在本机浏览器 profile 里。
+ */
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { execFileSync, spawn } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+
+export const name = 'dsh-douyin'
+// webServer 给设置页接口；tools 用来注册工具。agents 有则用（叫醒会话），没有也能跑。
+export const inject = ['webServer', 'tools']
+export const optional = ['agents']
+
+export const PLUGIN_VERSION = '1.0.0'
+
+/** 已注册工具名（状态页用来核对工具真的挂上了） */
+const REGISTERED = []
+
+const HOME = path.join(os.homedir(), '.dsh', 'douyin')
+const CFG_FILE = path.join(HOME, 'config.json')
+const OPS_FILE = path.join(HOME, 'ops.jsonl')
+const TMP = path.join(HOME, 'tmp')
+const INBOX = path.join(HOME, 'inbox.jsonl')
+const INBOUND_STATE = path.join(HOME, 'inbound-state.json')
+
+const PLUGIN_ROOT = path.dirname(fileURLToPath(import.meta.url))
+
+/** 默认设置：找不到 Edge 时留空，由设置页或用户补。 */
+const DEFAULTS = {
+  version: PLUGIN_VERSION,
+  port: 9222,
+  edgePath: '',
+  toolsDir: '',
+  defaultNick: '',
+  defaultPeer: '',
+  peer: null,        // { uid, nick, lockedAt } —— 锁定的会话对象，uid 和昵称一起存
+  allowSend: true,
+  autoStartWindow: true,
+  inbound: { enabled: true, everyMs: 10000, wakeSession: '' }   // 收件箱：定时抓新私信并叫醒会话
+}
+
+const readJson = (file, fallback) => {
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch { return fallback }
+}
+const writeJson = (file, value) => {
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  fs.writeFileSync(file, JSON.stringify(value, null, 2) + '\n', 'utf8')
+}
+
+export function readConfig() {
+  const saved = readJson(CFG_FILE, {}) || {}
+  const cfg = { ...DEFAULTS, ...saved }
+  // peer 单独规整：老配置里可能只有 defaultNick / defaultPeer
+  if (!cfg.peer || typeof cfg.peer !== 'object') cfg.peer = null
+  return cfg
+}
+
+/** 当前锁定的会话对象（uid + 昵称），没有就返回 null。 */
+function currentPeer(cfg = readConfig()) {
+  // uid 变可选：只填昵称也能锁定（发信只需要昵称；uid 只用来精确过滤读信）
+  if (cfg.peer && cfg.peer.nick) return cfg.peer
+  return null
+}
+
+export function writeConfig(patch = {}) {
+  const next = { ...readConfig(), ...patch, version: PLUGIN_VERSION }
+  writeJson(CFG_FILE, next)
+  return next
+}
+
+/** 抖音脚本目录：优先设置里的，其次「插件上一级的 tools/douyin」，最后插件自带的 tools/ */
+function toolsDir(cfg = readConfig()) {
+  const candidates = [
+    cfg.toolsDir,
+    path.join(PLUGIN_ROOT, 'tools', 'douyin'),   // 插件自带（发布版默认）
+    path.join(path.dirname(PLUGIN_ROOT), 'tools', 'douyin')  // 本地开发时的工作区
+  ].filter(Boolean)
+  for (const dir of candidates) {
+    try { if (fs.existsSync(path.join(dir, 'dm.mjs'))) return dir } catch { /* 继续找 */ }
+  }
+  return candidates[candidates.length - 1]
+}
+
+/** 本机备选的 Edge 路径 */
+const EDGE_CANDIDATES = [
+  'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+  'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe'
+]
+
+function edgePath(cfg = readConfig()) {
+  if (cfg.edgePath && fs.existsSync(cfg.edgePath)) return cfg.edgePath
+  for (const p of EDGE_CANDIDATES) { try { if (fs.existsSync(p)) return p } catch { /* 下一个 */ } }
+  return ''
+}
+
+function logOp(entry) {
+  try {
+    fs.mkdirSync(HOME, { recursive: true })
+    fs.appendFileSync(OPS_FILE, JSON.stringify({ at: new Date().toISOString(), ...entry }) + '\n', 'utf8')
+  } catch { /* 记账失败不影响主流程 */ }
+}
+
+function recentOps(limit = 10) {
+  try {
+    const lines = fs.readFileSync(OPS_FILE, 'utf8').split('\n').filter(Boolean).slice(-limit)
+    return lines.map((l) => { try { return JSON.parse(l) } catch { return null } }).filter(Boolean).reverse()
+  } catch { return [] }
+}
+
+/** 从脚本输出里取出最后一个带 ok 字段的 JSON（容忍缩进/多行/前后噪声）。 */
+function parseLastJson(text) {
+  const t = String(text || '').trim()
+  try {
+    const j = JSON.parse(t)
+    if (j && typeof j === 'object' && Object.hasOwn(j, 'ok')) return j
+  } catch { /* 继续找 */ }
+  const starts = []
+  for (let i = 0; i < t.length; i += 1) if (t[i] === '{') starts.push(i)
+  for (let k = starts.length - 1; k >= 0; k -= 1) {
+    try {
+      const j = JSON.parse(t.slice(starts[k]))
+      if (j && typeof j === 'object' && Object.hasOwn(j, 'ok')) return j
+    } catch { /* 换下一个起点 */ }
+  }
+  return null
+}
+/** 跑一个脚本，收集 stdout 里最后一个 JSON。 */
+function runScript(scriptName, args = [], { timeoutMs = 90_000 } = {}) {
+  const dir = toolsDir()
+  const script = path.join(dir, scriptName)
+  if (!fs.existsSync(script)) {
+    return Promise.resolve({ ok: false, error: 'script-missing', hint: `找不到脚本：${script}` })
+  }
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [script, ...args], {
+      cwd: path.dirname(dir),
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true
+    })
+    let out = ''
+    let err = ''
+    const timer = setTimeout(() => {
+      try { child.kill() } catch { /* 已经退了 */ }
+      resolve({ ok: false, error: 'timeout', hint: `脚本 ${scriptName} 超过 ${Math.round(timeoutMs / 1000)} 秒没返回` })
+    }, timeoutMs)
+    child.stdout.on('data', (d) => { out += String(d) })
+    child.stderr.on('data', (d) => { err += String(d) })
+    child.on('error', (e) => {
+      clearTimeout(timer)
+      resolve({ ok: false, error: 'spawn-failed', hint: String((e && e.message) || e) })
+    })
+    child.on('close', (code) => {
+      clearTimeout(timer)
+      const parsed = parseLastJson(out)
+      if (parsed) return resolve(parsed)
+      resolve({
+        ok: false,
+        error: code === 0 ? 'no-result' : 'script-failed',
+        hint: (err.trim() || out.trim()).slice(0, 400) || `退出码 ${code}`
+      })
+    })
+  })
+}
+
+/** 端口活着吗（只探 TCP，不发请求）。 */
+function portOpen(port) {
+  try {
+    const r = execFileSync('powershell', ['-NoProfile', '-Command',
+      `(Test-NetConnection -ComputerName 127.0.0.1 -Port ${port} -InformationLevel Quiet) -eq $true`
+    ], { encoding: 'utf8', timeout: 8000 })
+    return String(r).trim().toLowerCase() === 'true'
+  } catch { return false }
+}
+
+function pythonPath() {
+  const dir = toolsDir()
+  const venv = path.join(dir, '.venv', 'Scripts', 'python.exe')
+  if (fs.existsSync(venv)) return venv
+  // 没有自带 venv 就用环境变量或系统 python（读私信要用）
+  const env = String(process.env.DOUYIN_PYTHON || '').trim()
+  return env || 'python'
+}
+
+
+/** 直接问浏览器：抖音页面上有没有 sessionid（这才是「登没登录」的真相）。 */
+async function browserLogin(port = readConfig().port) {
+  try {
+    const listRes = await fetch('http://127.0.0.1:' + port + '/json/list', { signal: AbortSignal.timeout(4000) })
+    const targets = await listRes.json()
+    const page = (targets || []).find((t) => t.type === 'page' && String(t.url || '').includes('douyin.com'))
+    if (!page || !page.webSocketDebuggerUrl) return { portOpen: true, page: false, loggedIn: false }
+    const cookies = await new Promise((resolve) => {
+      const ws = new WebSocket(page.webSocketDebuggerUrl)
+      const done = (v) => { try { ws.close() } catch { /* 已关 */ } ; resolve(v) }
+      const timer = setTimeout(() => done(null), 5000)
+      ws.addEventListener('open', () => ws.send(JSON.stringify({ id: 1, method: 'Network.getAllCookies' })))
+      ws.addEventListener('message', (ev) => {
+        try {
+          const msg = JSON.parse(ev.data)
+          if (msg.id !== 1) return
+          clearTimeout(timer)
+          done((msg.result && msg.result.cookies) || [])
+        } catch { done(null) }
+      })
+      ws.addEventListener('error', () => { clearTimeout(timer); done(null) })
+    })
+    if (!Array.isArray(cookies)) return { portOpen: true, page: true, loggedIn: false }
+    const has = cookies.some((c) => c.name === 'sessionid' && String(c.domain || '').includes('douyin') && String(c.value || '').length > 10)
+    return { portOpen: true, page: true, loggedIn: has, cookieCount: cookies.filter((c) => String(c.domain || '').includes('douyin')).length }
+  } catch {
+    return { portOpen: false, page: false, loggedIn: false }
+  }
+}
+
+async function statusSnapshot() {
+  const cfg = readConfig()
+  const dir = toolsDir(cfg)
+  return {
+    ok: true,
+    version: PLUGIN_VERSION,
+    config: cfg,
+    checks: {
+      edgePath: edgePath(cfg),
+      toolsDir: dir,
+      scripts: ['dm.mjs', 'im-http.py', 'dm-media.mjs', 'dm-emoji.mjs'].filter((f) => fs.existsSync(path.join(dir, f))),
+      python: pythonPath(),
+      port: cfg.port,
+      portOpen: portOpen(cfg.port)
+    },
+    tools: REGISTERED.slice(),
+    cookie: cookieState(),
+    login: await browserLogin((readConfig()).port),
+    peer: currentPeer(),
+    inbound: readConfig().inbound,
+    inbox: (() => { try { return { lines: fs.readFileSync(INBOX, 'utf8').split('\n').filter(Boolean).length, lastAt: (readJson(INBOUND_STATE, {}) || {}).lastAt || '' } } catch { return { lines: 0, lastAt: '' } } })(),
+    recent: recentOps(5)
+  }
+}
+
+
+/** 从浏览器里把抖音 cookie 抓出来，写成 im-http.py 认的 JSON 文件。 */
+async function refreshCookie(port = readConfig().port) {
+  const home = process.env.DOUYIN_HOME || path.join(os.homedir(), '.dsh', 'douyin-duty')
+  const file = path.join(home, 'douyin_cookie.txt')
+  try {
+    const listRes = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(5000) })
+    const targets = await listRes.json()
+    const page = (targets || []).find((t) => t.type === 'page' && String(t.url || '').includes('douyin.com'))
+      || (targets || []).find((t) => t.type === 'page')
+    if (!page || !page.webSocketDebuggerUrl) {
+      return { ok: false, error: 'no-page', hint: '没有可用的抖音页面，先起窗口并登录' }
+    }
+    const cookies = await new Promise((resolve) => {
+      const ws = new WebSocket(page.webSocketDebuggerUrl)
+      const done = (v) => { try { ws.close() } catch { /* 已关 */ } ; resolve(v) }
+      const timer = setTimeout(() => done(null), 8000)
+      ws.addEventListener('open', () => ws.send(JSON.stringify({ id: 1, method: 'Network.getAllCookies' })))
+      ws.addEventListener('message', (ev) => {
+        try {
+          const msg = JSON.parse(ev.data)
+          if (msg.id !== 1) return
+          clearTimeout(timer)
+          if (msg.error) return done(null)
+          done((msg.result && msg.result.cookies) || [])
+        } catch { done(null) }
+      })
+      ws.addEventListener('error', () => { clearTimeout(timer); done(null) })
+    })
+    if (!Array.isArray(cookies) || !cookies.length) {
+      return { ok: false, error: 'no-cookies', hint: '浏览器里拿不到 cookie，可能还没登录' }
+    }
+    const picked = cookies.filter((c) => String(c.domain || '').includes('douyin'))
+    if (!picked.some((c) => c.name === 'sessionid')) {
+      return { ok: false, error: 'not-logged-in', hint: '没抓到 sessionid —— 窗口里还没登录，先扫码' }
+    }
+    fs.mkdirSync(home, { recursive: true })
+    fs.writeFileSync(file, JSON.stringify({ cookies: picked }, null, 1), 'utf8')
+    logOp({ op: 'cookie.refresh', ok: true, count: picked.length })
+    return { ok: true, data: { file, count: picked.length } }
+  } catch (err) {
+    return { ok: false, error: 'refresh-failed', hint: String((err && err.message) || err) }
+  }
+}
+
+/** cookie 文件在不在 / 新不新 */
+function cookieState() {
+  const home = process.env.DOUYIN_HOME || path.join(os.homedir(), '.dsh', 'douyin-duty')
+  const file = path.join(home, 'douyin_cookie.txt')
+  try {
+    const st = fs.statSync(file)
+    return { file, exists: true, ageHours: Math.round((Date.now() - st.mtimeMs) / 36e5) }
+  } catch {
+    return { file, exists: false, ageHours: null }
+  }
+}
+
+
+/** 校验 uid 在最近会话里存在（按会话列表比对，不用 sec_uid）。 */
+function probePeer(uid, limit = 20) {
+  return readConversations(limit).then((r) => {
+    if (!r.ok) return r
+    const hit = r.data.conversations.find((c) => c.uid === String(uid))
+    return hit
+      ? { ok: true, data: { uid: hit.uid, messageCount: hit.messageCount, lastAt: hit.lastAt } }
+      : { ok: false, error: 'peer-not-found', hint: '最近会话里没有这个 uid：先从「列出最近会话」里挑一个' }
+  })
+}
+
+/** 校验昵称能不能在界面上找到（干跑一次，不发送） */
+function probeNick(nick) {
+  const cfg = readConfig()
+  return runScript('dm.mjs', ['__probe__', String(nick), String(cfg.port), '--dry', '--why', '绑定会话对象前的校验'], { timeoutMs: 90_000 })
+    .then((r) => (r.ok && r.input_found
+      ? { ok: true, data: { nick, matched: Boolean(r.matched) } }
+      : { ok: false, error: 'nick-not-found', hint: `界面上找不到「${nick}」：两个账号之间要先有一条对话记录（互相发过消息），否则私信列表里根本不会出现这个人；另外昵称要写对方在你列表里显示的名字` }))
+}
+
+async function toolPeerBind({ uid, nick }) {
+  const u = String(uid || '').trim()
+  const n = String(nick || '').trim()
+  if (!n) return { ok: false, error: 'missing-nick', hint: '至少要给昵称（对方在私信列表里显示的名字）' }
+  const byNick = await probeNick(n)
+  if (!byNick.ok) return byNick
+  let byUid = null
+  if (u) {
+    byUid = await probePeer(u)
+    if (!byUid.ok) return byUid
+  }
+  const next = writeConfig({ peer: { uid: u, nick: n, lockedAt: new Date().toISOString() }, defaultPeer: '', defaultNick: '' })
+  logOp({ op: 'peer.bind', ok: true, uid: u, nick: n })
+  return { ok: true, data: { peer: next.peer, verified: { nick: byNick.data, uid: byUid ? byUid.data : null } } }
+}
+
+function toolPeerUnbind() {
+  const next = writeConfig({ peer: null, defaultPeer: '', defaultNick: '' })
+  logOp({ op: 'peer.unbind', ok: true })
+  return { ok: true, data: { peer: next.peer } }
+}
+
+
+/** 跑 im-http --read（不给 peer）：拿到最近的会话列表 + 每个会话的消息。 */
+function readConversations(limit = 10) {
+  const cfg = readConfig()
+  const py = pythonPath()
+  if (!py) return Promise.resolve({ ok: false, error: 'python-missing', hint: '缺 tools/douyin/.venv 里的 python' })
+  const n = Math.max(1, Math.min(30, Number(limit) || 10))
+  return new Promise((resolve) => {
+    const child = spawn(py, [path.join(toolsDir(), 'im-http.py'), '--read', '--limit', String(n)], {
+      cwd: path.dirname(toolsDir()), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true
+    })
+    let out = ''
+    let err = ''
+    const timer = setTimeout(() => { try { child.kill() } catch { /* 已退 */ } resolve({ ok: false, error: 'timeout', hint: '读会话超时' }) }, 45_000)
+    child.stdout.on('data', (d) => { out += String(d) })
+    child.stderr.on('data', (d) => { err += String(d) })
+    child.on('error', (e) => { clearTimeout(timer); resolve({ ok: false, error: 'spawn-failed', hint: String((e && e.message) || e) }) })
+    child.on('close', () => {
+      clearTimeout(timer)
+      try {
+        const parsed = JSON.parse(out.trim().replace(/^\uFEFF/, ''))
+        if (!parsed || parsed.ok !== true) {
+          return resolve({ ok: false, error: parsed && parsed.error ? parsed.error : 'bad-output', hint: String((parsed && parsed.hint) || err || '').slice(0, 300) })
+        }
+        const convs = (parsed.conversations || []).map((c) => {
+          const msgs = (c.messages || []).map((m) => ({
+            peerId: String(c.peer_uid || ''),
+            from: m.from === 'me' ? 'me' : 'them',
+            text: m.text || '',
+            kind: m.kind || 'text',
+            time: m.at || ''
+          }))
+          const last = msgs.length ? msgs[msgs.length - 1] : null
+          return {
+            uid: String(c.peer_uid || ''),
+            convId: c.conv_id || '',
+            messageCount: c.message_count || msgs.length,
+            lastAt: last ? last.time : '',
+            lastText: last ? String(last.text).slice(0, 80) : '',
+            messages: msgs
+          }
+        })
+        return resolve({ ok: true, data: { myUid: parsed.my_uid || '', status: parsed.status || '', conversations: convs } })
+      } catch {
+        resolve({ ok: false, error: 'bad-json', hint: (err || out).slice(0, 300) })
+      }
+    })
+  })
+}
+
+
+/* ── 收件箱：定时抓新私信并叫醒会话 ─────────────────────── */
+
+const pickZone = () => {
+  try {
+    const z = Intl.DateTimeFormat().resolvedOptions().timeZone
+    return !z || z === 'UTC' ? 'UTC' : z
+  } catch { return 'UTC' }
+}
+
+function makeWakeMessage(text) {
+  return {
+    id: (globalThis.crypto && globalThis.crypto.randomUUID) ? globalThis.crypto.randomUUID() : String(Date.now()) + '-' + Math.random().toString(36).slice(2),
+    role: 'user',
+    content: [{ type: 'text', text: '源在抖音说：' + text }],
+    source: { kind: 'user', rpcId: 'dsh-douyin-' + Date.now(), clientTimeZone: pickZone() }
+  }
+}
+
+/** 把一句话推进当前会话（让 agent 醒过来） */
+function deliverWake(ctx, text) {
+  const agents = (() => { try { return ctx.get('agents') } catch { return null } })()
+  if (!agents) return { ok: false, reason: 'agents 服务不可用' }
+  const cfg = readConfig()
+  const wake = String((cfg.inbound && cfg.inbound.wakeSession) || process.env.DSH_SESSION_ID || '').trim()
+  let target = null
+  let via = ''
+  if (wake && typeof agents.get === 'function') { target = agents.get(wake) || null; via = 'wakeSession' }
+  if (!target) {
+    try {
+      if (typeof agents.roots === 'function') {
+        const roots = (agents.roots() || []).filter(Boolean)
+        if (roots.length) { target = roots[0]; via = 'roots' }
+      }
+      if (!target && typeof agents.list === 'function') {
+        const list = agents.list() || []
+        target = list.find((a) => !a.parentAgent && !a.parent) || list[0] || null
+        via = via || 'list'
+      }
+    } catch { /* 下面统一报错 */ }
+  }
+  if (!target || typeof target.followup !== 'function') return { ok: false, reason: '没有可叫醒的会话' }
+  try { target.followup(makeWakeMessage(text)); return { ok: true, sessionId: String(target.id || ''), via } } catch (e) { return { ok: false, reason: String((e && e.message) || e) } }
+}
+
+/** 抓一次新私信；first=true 时只记时间点（不补历史） */
+async function inboundOnce(ctx, { first = false } = {}) {
+  const cfg = readConfig()
+  const r = await readConversations(5)
+  if (!r.ok) return r
+  const st = readJson(INBOUND_STATE, { lastAt: '' }) || { lastAt: '' }
+  const fresh = []
+  for (const c of r.data.conversations) {
+    for (const m of c.messages) {
+      if (m.from !== 'them') continue
+      if (!m.time) continue
+      if (st.lastAt && m.time <= st.lastAt) continue
+      fresh.push({ uid: c.uid, time: m.time, text: m.text, kind: m.kind })
+    }
+  }
+  fresh.sort((a, b) => String(a.time).localeCompare(String(b.time)))
+  if (!fresh.length) return { ok: true, fetched: 0 }
+  if (first) {
+    writeJson(INBOUND_STATE, { lastAt: fresh[fresh.length - 1].time })
+    return { ok: true, fetched: 0, initialized: true }
+  }
+  for (const m of fresh) {
+    try { fs.appendFileSync(INBOX, JSON.stringify({ at: m.time, uid: m.uid, from: 'them', text: m.text, kind: m.kind }) + '\n', 'utf8') } catch { /* 记不下不拦投递 */ }
+  }
+  writeJson(INBOUND_STATE, { lastAt: fresh[fresh.length - 1].time })
+  const text = fresh.map((m) => (m.text && m.text.trim()) ? m.text : '[' + (m.kind || '卡片') + '·需要我去取]').join('\n')
+  const delivered = deliverWake(ctx, text)
+  logOp({ op: 'inbound', ok: delivered.ok, count: fresh.length, reason: delivered.reason || '' })
+  return { ok: true, fetched: fresh.length, delivered }
+}
+
+/** 启动收件箱轮询 */
+function startInbox(ctx) {
+  const cfg = readConfig()
+  const every = Math.max(5000, Number((cfg.inbound && cfg.inbound.everyMs) || 10000))
+  let stopped = false
+  let timer = null
+  const tick = async () => {
+    if (stopped) return
+    try { await inboundOnce(ctx) } catch { /* 下一轮再说 */ }
+    if (!stopped) timer = setTimeout(tick, every)
+  }
+  // 首轮只对齐时间点，避免把历史消息全轰进会话
+  inboundOnce(ctx, { first: true }).catch(() => {}).finally(() => { if (!stopped) timer = setTimeout(tick, every) })
+  return () => { stopped = true; if (timer) clearTimeout(timer) }
+}
+
+/* ── 工具本体 ─────────────────────────────────────────────── */
+
+function toolSend({ text, to, why }) {
+  const cfg = readConfig()
+  if (!cfg.allowSend) {
+    return { ok: false, error: 'send-disabled', hint: '设置页里「允许发私信」是关着的；要发先开。' }
+  }
+  const body = String(text || '').trim()
+  if (!body) return { ok: false, error: 'empty-text', hint: '要发的内容是空的。' }
+  const locked = currentPeer(cfg)
+  const asked = String(to || '').trim()
+  if (locked && asked && asked !== locked.nick) {
+    return { ok: false, error: 'peer-locked', hint: `当前锁定的是「${locked.nick}」，要发给别人先在设置页解除锁定` }
+  }
+  const nick = String(asked || (locked && locked.nick) || '').trim()
+  if (!nick) return { ok: false, error: 'no-recipient', hint: '还没锁定会话对象：设置页里填 uid + 昵称绑定一次。' }
+  const reason = String(why || '').trim() || '用户要求发这条私信'
+  return runScript('dm.mjs', [body, nick, String(cfg.port), '--why', reason], { timeoutMs: 200_000 }).then((r) => {
+    logOp({ op: 'dm.send', to: nick, ok: r.ok, chars: body.length, error: r.error || '' })
+    return r.ok ? { ok: true, data: { to: nick, sent: true, detail: r } } : r
+  })
+}
+
+function toolRead({ limit }) {
+  const cfg = readConfig()
+  const locked = currentPeer(cfg)
+  const ck = cookieState()
+  const go = () => readConversations(limit).then((r) => {
+    if (!r.ok) return r
+    const convs = locked && locked.uid ? r.data.conversations.filter((c) => c.uid === locked.uid) : r.data.conversations
+    const flat = []
+    for (const c of convs) for (const m of c.messages) flat.push({ ...m, peer: locked ? locked.nick : c.uid })
+    logOp({ op: 'dm.read', ok: true, conversations: convs.length, count: flat.length })
+    return { ok: true, messages: flat, conversations: convs.map((c) => ({ uid: c.uid, nick: locked && locked.uid === c.uid ? locked.nick : '', lastAt: c.lastAt, lastText: c.lastText })) }
+  })
+  if (!ck.exists) return refreshCookie(cfg.port).then((x) => (x.ok ? go() : Promise.resolve(x)))
+  return go()
+}
+
+/** 列出最近会话（uid + 最后一条），用来挑锁定对象。 */
+function toolPeerList({ limit }) {
+  return readConversations(limit || 10).then((r) => {
+    if (!r.ok) return r
+    return {
+      ok: true,
+      data: {
+        myUid: r.data.myUid,
+        conversations: r.data.conversations.map((c) => ({ uid: c.uid, messageCount: c.messageCount, lastAt: c.lastAt, lastText: c.lastText }))
+      }
+    }
+  })
+}
+
+function toolMedia({ kind }) {
+  const cfg = readConfig()
+  const script = String(kind) === 'emoji' ? 'dm-emoji.mjs' : 'dm-media.mjs'
+  const locked = currentPeer(cfg)
+  const args = [(locked && locked.nick) || '', String(cfg.port)]
+  return runScript(script, args, { timeoutMs: 200_000 }).then((r) => {
+    logOp({ op: 'media.fetch', kind: String(kind || 'image'), ok: r.ok })
+    return r.ok ? { ok: true, data: r } : r
+  })
+}
+
+function toolWindow({ action }) {
+  const cfg = readConfig()
+  const act = String(action || 'open')
+  const ps1 = path.join(toolsDir(), act === 'close' ? 'stop.ps1' : 'start.ps1')
+  if (!fs.existsSync(ps1)) return Promise.resolve({ ok: false, error: 'script-missing', hint: ps1 })
+  return new Promise((resolve) => {
+    const child = spawn('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ps1], {
+      cwd: path.dirname(toolsDir()), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true
+    })
+    let out = ''
+    let err = ''
+    const timer = setTimeout(() => { try { child.kill() } catch { /* 已退 */ } resolve({ ok: false, error: 'timeout', hint: '起窗超时' }) }, 60_000)
+    child.stdout.on('data', (d) => { out += String(d) })
+    child.stderr.on('data', (d) => { err += String(d) })
+    child.on('close', () => {
+      clearTimeout(timer)
+      const up = portOpen(cfg.port)
+      logOp({ op: 'window.' + act, ok: up, port: up })
+      resolve(up
+        ? { ok: true, data: { action: act, portOpen: true } }
+        : { ok: false, error: 'port-unavailable', hint: (err || out).slice(0, 200) || `端口 ${cfg.port} 没起来` })
+    })
+  })
+}
+
+export function apply(ctx) {
+  fs.mkdirSync(HOME, { recursive: true })
+  fs.mkdirSync(TMP, { recursive: true })
+
+  /* ---------- 工具注册 ---------- */
+  const schema = (props, required = []) => ({ type: 'object', properties: props, required, additionalProperties: false })
+  const reg = (def) => {
+    try {
+      REGISTERED.push(def.name)
+      ctx.tools.register(def)
+    } catch (err) {
+      const msg = String((err && err.message) || err)
+      try { ctx.logger && ctx.logger.warn && ctx.logger.warn('[dsh-douyin] 工具注册失败 ' + def.name + '：' + msg) } catch { /* 忽略 */ }
+    }
+  }
+
+  reg({
+    name: 'douyin_status',
+    description: '抖音通道状态：Edge 路径、脚本是否齐、端口开没开、最近操作。只读。',
+    parameters: schema({}),
+    async execute() { return await statusSnapshot() }
+  })
+
+  reg({
+    name: 'douyin_dm_send',
+    description: '用本机可见的 Edge 窗口给抖音好友发一条私信。只有用户明确要求时才调用；不允许主动私聊别人。',
+    parameters: schema({
+      text: { type: 'string', description: '要发送的正文（纯文本）' },
+      to: { type: 'string', description: '收件人昵称（不传就用设置里的默认昵称）' },
+      why: { type: 'string', description: '为什么发这条（通道守卫要记账，写成一句原因）' }
+    }),
+    required: ['text'],
+    async execute(args) { return toolSend(args || {}) }
+  })
+
+  reg({
+    name: 'douyin_dm_read',
+    description: '读最近 N 条私信（对方昵称、时间、文本、是否带附件）。只读。',
+    parameters: schema({
+      limit: { type: 'number', description: '最多读几条，默认 20，上限 50' }
+    }),
+    async execute(args) { return toolRead(args || {}) }
+  })
+
+  reg({
+    name: 'douyin_media_fetch',
+    description: '把对方最近发来的图片（或表情包）抓到本地，返回文件路径，便于看图。只读。',
+    parameters: schema({
+      kind: { type: 'string', enum: ['image', 'emoji'], description: 'image=聊天图片，emoji=表情原图' }
+    }),
+    async execute(args) { return toolMedia(args || {}) }
+  })
+
+  reg({
+    name: 'douyin_cookie_refresh',
+    description: '把浏览器里当前登录态的抖音 cookie 同步到插件（读私信要用 cdookie）。窗口里登录后调一次即可。'.split('cdookie').join('ookie'),
+    parameters: schema({}),
+    async execute() { return refreshCookie() }
+  })
+
+  reg({
+    name: 'douyin_inbox_check',
+    description: '收件箱：手动抓一次新私信，有新的就写进 inbox.jsonl 并叫醒当前会话。定时轮询由插件自己做（默认 10 秒）。',
+    parameters: schema({}),
+    async execute() { return inboundOnce(ctx) }
+  })
+
+  reg({
+    name: 'douyin_peer_list',
+    description: '列出最近的抖音会话（对方 uid、最后一条、时间），用来挑要锁定的对象。只读。',
+    parameters: schema({
+      limit: { type: 'number', description: '看几个会话，默认 10，上限 30' }
+    }),
+    async execute(args) { return toolPeerList(args || {}) }
+  })
+
+  reg({
+    name: 'douyin_peer_bind',
+    description: '锁定会话对象：昵称必填（发信靠它），uid 可选（只在读信时用来精确过滤）。昵称会做可解析校验。',
+    parameters: schema({
+      nick: { type: 'string', description: '对方在私信列表里显示的名字（必填）' },
+      uid: { type: 'string', description: '对方 uid（可选；填了读信只读这个人）' }
+    }, ['nick']),
+    async execute(args) { return toolPeerBind(args || {}) }
+  })
+
+  reg({
+    name: 'douyin_peer_unbind',
+    description: '解除会话对象锁定（之后发信必须每次指定收件人）。',
+    parameters: schema({}),
+    async execute() { return toolPeerUnbind() }
+  })
+
+  reg({
+    name: 'douyin_window',
+    description: '起/关那个带调试端口的可见 Edge 窗口（发消息前工具会自动保证它在）。',
+    parameters: schema({
+      action: { type: 'string', enum: ['open', 'close'], description: 'open=起窗口，close=关窗口' }
+    }),
+    async execute(args) { return toolWindow(args || {}) }
+  })
+
+  /* ---------- 收件箱轮询 ---------- */
+  if (readConfig().inbound && readConfig().inbound.enabled !== false) {
+    ctx.effect(() => startInbox(ctx), 'dsh-douyin: inbox poller')
+  }
+
+  /* ---------- 设置页接口 ---------- */
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: '/dsh-douyin/status',
+    handler: async (req, res) => {
+      const body = JSON.stringify(await statusSnapshot())
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
+      res.end(body)
+    }
+  }), 'dsh-douyin: status route')
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: '/dsh-douyin/config',
+    handler: async (req, res) => {
+      const send = (code, obj) => {
+        res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' })
+        res.end(JSON.stringify(obj))
+      }
+      if (req.method !== 'POST') return send(405, { ok: false, error: 'method not allowed' })
+      let raw = ''
+      for await (const chunk of req) raw += chunk
+      let body = {}
+      try { body = JSON.parse(raw || '{}') } catch { return send(400, { ok: false, error: 'bad json' }) }
+      const allow = ['port', 'edgePath', 'toolsDir', 'allowSend', 'autoStartWindow']
+      const patch = {}
+      for (const k of allow) if (Object.hasOwn(body, k)) patch[k] = body[k]
+      if (patch.port !== undefined) patch.port = Number(patch.port) || 9222
+      const next = writeConfig(patch)
+      send(200, { ok: true, config: next })
+    }
+  }), 'dsh-douyin: config route')
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
+    path: '/dsh-douyin/action',
+    handler: async (req, res) => {
+      const send = (obj) => {
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' })
+        res.end(JSON.stringify(obj))
+      }
+      if (req.method !== 'POST') return send({ ok: false, error: 'method not allowed' })
+      let raw = ''
+      for await (const chunk of req) raw += chunk
+      let body = {}
+      try { body = JSON.parse(raw || '{}') } catch { /* 空 body 当 open */ }
+      const action = String(body.action || 'status')
+      if (action === 'status') return send(await statusSnapshot())
+      if (action === 'open' || action === 'close') return send(await toolWindow({ action }))
+      if (action === 'read') return send(await toolRead({ limit: body.limit }))
+      if (action === 'refresh-cookie') return send(await refreshCookie())
+      if (action === 'inbox-check') return send(await inboundOnce(ctx))
+      if (action === 'inbound') {
+        const cur = readConfig()
+        const next = writeConfig({ inbound: { ...(cur.inbound || {}), ...(body.inbound || {}) } })
+        return send({ ok: true, data: { inbound: next.inbound, note: '开关改动要重启 DSH 才彻底生效' } })
+      }
+      if (action === 'list-peers') return send(await toolPeerList({ limit: body.limit }))
+      if (action === 'bind-peer') return send(await toolPeerBind({ uid: body.uid, nick: body.nick }))
+      if (action === 'unbind-peer') return send(toolPeerUnbind())
+      if (action === 'test-send') {
+        if (!body.text) return send({ ok: false, error: 'empty-text', hint: '测试内容为空' })
+        return send(await toolSend({ text: body.text, to: body.to, why: body.why || '设置页测试发送' }))
+      }
+      send({ ok: false, error: 'unknown-action', hint: action })
+    }
+  }), 'dsh-douyin: action route')
+
+  ctx.logger?.info?.(`dsh-douyin v${PLUGIN_VERSION} 已加载（数据目录 ${HOME}）`)
+}
+
+export const config = {}

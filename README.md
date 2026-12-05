@@ -1,0 +1,91 @@
+# dsh-douyin
+
+DSH（DeepSeek Harness）的**抖音私信通道**插件：在本机可见的 Edge 窗口里，收发私信、看图、看表情。
+
+不是抖音官方 SDK，也不走无头请求——所有动作都发生在一个**你能看见、能随时关掉**的浏览器窗口里。
+
+```
+DSH ──工具调用──> 插件 ──CDP 点击──> 可见 Edge 窗口 ──> 抖音
+```
+
+## 能做什么（v1.0）
+
+| 工具 | 作用 |
+|---|---|
+| `douyin_status` | 自检：Edge、脚本、python、端口、登录态、收件箱 |
+| `douyin_dm_send` | 给锁定对象发一条私信（用户明确要求时才发）|
+| `douyin_dm_read` | 读最近私信 |
+| `douyin_media_fetch` | 把对方发的图片 / 表情原图抓到本地 |
+| `douyin_inbox_check` | 手动抓一次新私信 |
+| `douyin_peer_list` / `douyin_peer_bind` / `douyin_peer_unbind` | 锁定/解除会话对象 |
+| `douyin_cookie_refresh` | 把浏览器登录态同步成 cookie 文件（读信要用）|
+| `douyin_window` | 起/关那个带调试端口的窗口 |
+
+**收件箱**：插件每 10 秒抓一次新私信，有新消息就以「源在抖音说：…」的形式推进会话，让 agent 醒过来。
+
+**明确不做**：刷视频、推荐、@ 人、群发、发布视频。v1 只保「对话」。
+
+## 装之前要有的
+
+- **Windows 10/11**
+- **Microsoft Edge**（默认位置；找不到在设置页填路径）
+- **Node.js ≥ 18**
+- **Python 3.9+**（读私信要用；装 `tools/douyin/requirements.txt` 里的依赖）
+
+## 安装
+
+插件目录放到 DSH profile 的依赖里（`@local/dsh-douyin`，用 link 指过来），并在 profile 的 `package.json` 里加进 `dsh.profile.bundles`。
+
+```powershell
+# 例：link 到 profile
+cd $env:USERPROFILE\.dsh\profiles\desktop
+npm install .\dsh-douyin      # 或在 package.json 里写 "@local/dsh-douyin": "link:C:/path/to/dsh-douyin"
+```
+
+然后重启 DSH。**改插件代码后必须真重启**：重载插件只重新注册工具，不重载模块与 bundle patch。
+
+## 首次配置
+
+打开 **设置 → 抖音私信**：
+
+1. 点「**起窗口**」→ 会在任务栏起一个独立的 Edge 窗口（独立 profile，和日常 Edge 互不影响）
+2. 在窗口里**扫码登录抖音**
+3. 点「**同步登录态**」→ 把 cookie 同步给插件（读信用）
+4. **锁定会话对象**：填对方昵称（uid 可留空）→「校验并锁定」
+5. 「读最近 10 条」/「测试发一条」验证
+
+> ⚠️ **重要**：两个账号之间必须**已有对话记录**（互相发过消息），否则私信列表里根本找不到这个人，锁定会失败。
+
+读私信还需要 python 依赖：
+
+```powershell
+cd tools\douyin
+python -m pip install -r requirements.txt
+```
+
+## 数据与日志
+
+| 文件 | 说明 |
+|---|---|
+| `~/.dsh/douyin/config.json` | 设置（端口、锁定对象、收件箱间隔…）|
+| `~/.dsh/douyin/ops.jsonl` | 操作账本（每次发/读/起窗一行）|
+| `~/.dsh/douyin/inbox.jsonl` | 收到的私信 |
+| `~/.dsh/douyin/inbound-state.json` | 收件箱时间戳（防重复投递）|
+
+登录态只在你的 Edge profile 里，**插件不存账号密码、不进仓库**。
+
+## 已知限制
+
+- 依赖抖音页面结构：改版会失效（报 `no-result`，需要改 `tools/douyin/` 里的选择器）
+- 只支持 Windows + Edge
+- 发私信是页面自动化，偶发「服务端有记录、对方没收到」，重要内容别只发一次
+- 一次只允许一个操作（脚本内部有锁）
+- 窗口停在推荐页时要先导航到私信页，发一条可能要几十秒
+
+## 合规提醒
+
+这是给**个人本机使用**的工具，不是刷量/养号工具。使用前请确认用法符合抖音用户协议与当地法律；不要用于群发、骚扰、抓取他人隐私。账号风险自负。
+
+## License
+
+MIT

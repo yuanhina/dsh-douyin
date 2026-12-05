@@ -1,0 +1,7 @@
+# dsh-douyin：抖音私信通道（只做对话）
+# Host：douyin_* 工具 + /dsh-douyin/* 设置接口
+# Client：设置页一个分区（设置 → 抖音私信）
+- insert:
+    - id: dsh-douyin
+      name: '@local/dsh-douyin'
+      config: {}
