@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-douyin",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "private": true,
   "description": "Douyin DM channel for DSH: send/read private messages and fetch images/emoji through a visible Edge window (no headless, no credentials stored).",
   "license": "MIT",
@@ -17,7 +17,8 @@
     "client.js",
     "cordis.patch.yml",
     "icon.svg",
-    "README.md"
+    "README.md",
+    "ops-index.md"
   ],
   "engines": {
     "node": ">=18"

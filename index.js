@@ -24,7 +24,7 @@ export const name = 'dsh-douyin'
 export const inject = ['webServer', 'tools']
 export const optional = ['agents']
 
-export const PLUGIN_VERSION = '1.2.0'
+export const PLUGIN_VERSION = '1.3.0'
 
 /** 已注册工具名（状态页用来核对工具真的挂上了） */
 const REGISTERED = []
@@ -267,6 +267,7 @@ async function statusSnapshot() {
     ],
     inbound: readConfig().inbound,
     keepAliveMinutes: readConfig().keepAliveMinutes,
+    opsIndex: Boolean(OPS_TEXT),
     inbox: (() => { try { return { lines: fs.readFileSync(INBOX, 'utf8').split('\n').filter(Boolean).length, lastAt: (readJson(INBOUND_STATE, {}) || {}).lastAt || '' } } catch { return { lines: 0, lastAt: '' } } })(),
     recent: recentOps(5)
   }
@@ -529,6 +530,31 @@ async function ensureWindow(cfg = readConfig()) {
   return { ok: true, started: true }
 }
 
+
+/* ── 操作索引（随插件分发的「能干什么」） ─────────────── */
+
+const OPS_INDEX_FILE = path.join(PLUGIN_ROOT, 'ops-index.md')
+let OPS_TEXT = ''
+try { OPS_TEXT = fs.readFileSync(OPS_INDEX_FILE, 'utf8') } catch { OPS_TEXT = '' }
+
+/** 精简版：从 ops-index 的「七、精简版」代码块里取，取不到用兜底 */
+function opsCompact() {
+  const m = OPS_TEXT.match(/## 七、精简版[\s\S]*?```([\s\S]*?)```/)
+  if (m && m[1].trim()) return m[1].trim()
+  return '【抖音通道】私信/读信/取图 = 插件工具；评论/@/发视频/刷推荐 = 脚本，必须用户下指令；不得主动私聊/群发。全量：调 douyin_ops。'
+}
+
+/** 每轮注入控制：新会话首轮必注入，之后每 N 轮一次 */
+const OPS_EVERY = 10
+const opsTurns = new Map()
+
+function opsShouldInject(sessionId, messageCount) {
+  const n = (opsTurns.get(sessionId) || 0) + 1
+  opsTurns.set(sessionId, n)
+  if (messageCount <= 2) return true
+  return n % OPS_EVERY === 0
+}
+
 /* ── 工具本体 ─────────────────────────────────────────────── */
 
 async function toolSend({ text, to, why }) {
@@ -729,6 +755,15 @@ export function apply(ctx) {
   })
 
   reg({
+    name: 'douyin_ops',
+    description: '抖音通道的操作索引：能干什么、脚本怎么调、什么必须用户下指令、已知限制。只读。不确定有没有某个功能时先调它。',
+    parameters: schema({}),
+    async execute() {
+      return { ok: true, index: OPS_TEXT || '（ops-index.md 缺失）', compact: opsCompact() }
+    }
+  })
+
+  reg({
     name: 'douyin_window',
     description: '起/关那个带调试端口的可见 Edge 窗口（发消息前会自动保证它在，一般不用手动调）。关窗会中断下次发信的即时性。',
     parameters: schema({
@@ -736,6 +771,35 @@ export function apply(ctx) {
     }),
     async execute(args) { return toolWindow(args || {}) }
   })
+
+  /* ---------- 操作索引注入（让 agent 每轮知道能干什么） ---------- */
+  ctx.effect(() => ctx.on('agent/pre-step', (payload, next) => {
+    try {
+      const decision = next()
+      const agent = payload && payload.agent
+      const sessionId = String((agent && (agent.id || (agent.session && agent.session.id))) || '')
+      if (!sessionId) return decision
+      const messages = Array.isArray(decision && decision.messages) ? decision.messages : null
+      if (!messages) return decision
+      const ctxId = 'douyin-ops-' + sessionId
+      const withoutOld = messages.filter((m) => !(m && m.id === ctxId))
+      if (!opsShouldInject(sessionId, withoutOld.length)) {
+        return withoutOld.length === messages.length ? decision : { ...decision, messages: withoutOld }
+      }
+      // 放在最后一条 user 消息之前
+      let insertAt = -1
+      for (let i = withoutOld.length - 1; i >= 0; i -= 1) {
+        const m = withoutOld[i]
+        if (m && m.role === 'user') { insertAt = i; break }
+      }
+      if (insertAt < 0) return decision
+      const msg = { id: ctxId, role: 'user', content: [{ type: 'text', text: opsCompact() }], source: { kind: 'douyin-ops' } }
+      return { ...decision, messages: [...withoutOld.slice(0, insertAt), msg, ...withoutOld.slice(insertAt)] }
+    } catch (err) {
+      try { ctx.logger && ctx.logger.warn && ctx.logger.warn('[dsh-douyin] ops 注入跳过: ' + ((err && err.message) || err)) } catch { /* 忽略 */ }
+      return next()
+    }
+  }), 'dsh-douyin: ops index inject')
 
   /* ---------- 收件箱轮询 ---------- */
   if (readConfig().inbound && readConfig().inbound.enabled !== false) {
