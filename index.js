@@ -24,7 +24,7 @@ export const name = 'dsh-douyin'
 export const inject = ['webServer', 'tools']
 export const optional = ['agents']
 
-export const PLUGIN_VERSION = '1.1.1'
+export const PLUGIN_VERSION = '1.2.0'
 
 /** 已注册工具名（状态页用来核对工具真的挂上了） */
 const REGISTERED = []
