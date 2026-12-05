@@ -110,6 +110,18 @@ python -m pip install -r requirements.txt
 - **刷视频 / 推视频 / 发视频**：靠 `tools/douyin/` 里的脚本执行，必须你下令。
 - **群发、刷量**：不做。
 
+## 语音视频是「可选扩展」（需要你自己的 TTS）
+
+`douyin_voice_note` / `bin.mjs voice` 依赖一个**本地 TTS 服务**。插件不内置、也不带任何语音服务的密钥——
+没配 `ttsUrl` 时这个工具会直接报 `tts-not-configured`，不会静默失败。
+
+自己接入的方式（任选）：
+
+1. 起一个 HTTP TTS：`POST <ttsUrl>`，body `{"text":"...","rate":"-25%","instructions":"..."}`，返回音频二进制；
+2. 或者直接用 `bin.mjs voice ... --dry` 生成 mp4，自己发。
+
+配置：`~/.dsh/douyin/config.json` 里 `ttsUrl`（或环境变量 `TTS_URL`）。另外还需要 `ffmpeg` 和 `Pillow`（生成封面用）。
+
 ## 已知限制
 
 - 依赖抖音页面结构：改版会失效（报 `no-result`，需要改 `tools/douyin/` 里的选择器）

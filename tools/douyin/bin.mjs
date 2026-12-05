@@ -33,6 +33,8 @@ const HOME = path.join(WS, '_douyin')
 const TMP = path.join(WS, '_老D', 'tmp')
 const PY = path.join(HERE, '.venv', 'Scripts', 'python.exe')
 const FFMPEG = process.env.FFMPEG_PATH || path.join(os.homedir(), '.dsh', 'ffmpeg', 'ffmpeg.exe')
+// 语音合成服务地址：需要本地 TTS 桥（没配就别用 voice）
+const TTS_URL = process.env.TTS_URL || 'http://127.0.0.1:48623/tts'
 
 const argv = process.argv.slice(2)
 const verb = argv[0] || ''
@@ -197,7 +199,7 @@ async function doVoice() {
   const png = mp3.replace(/\.mp3$/, '.png')
 
   // 1) TTS
-  const tts = await fetch('http://127.0.0.1:48623/tts', {
+  const tts = await fetch(TTS_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ text, rate, instructions }),

@@ -24,7 +24,7 @@ export const name = 'dsh-douyin'
 export const inject = ['webServer', 'tools']
 export const optional = ['agents']
 
-export const PLUGIN_VERSION = '2.0.2'
+export const PLUGIN_VERSION = '2.0.3'
 
 /** 已注册工具名（状态页用来核对工具真的挂上了） */
 const REGISTERED = []
@@ -63,6 +63,7 @@ const DEFAULTS = {
   allowSend: true,
   autoStartWindow: true,
   keepAliveMinutes: 30,     // 每次发/读之后把窗口保活到多久（0 = 不保活）
+  ttsUrl: '',               // 语音合成服务地址（空=不启用 douyin_voice_note）
   inbound: { enabled: true, everyMs: 10000, wakeSession: '', label: '对方' }   // 收件箱：定时抓新私信并叫醒会话；label=他显示成谁
 }
 
@@ -856,6 +857,9 @@ export function apply(ctx) {
       if (a.cover) cmd.push('--cover', String(a.cover))
       if (a.sub) cmd.push('--sub', String(a.sub))
       if (a.dry) cmd.push('--dry')
+      const tts = String(cfg.ttsUrl || '').trim()
+      if (!tts) return { ok: false, error: 'tts-not-configured', hint: '这个功能需要本机 TTS 服务：在配置里填 ttsUrl（例如 http://127.0.0.1:48623/tts），或用 bin.mjs voice 并设 TTS_URL 环境变量' }
+      process.env.TTS_URL = tts
       const r = await runBin(cmd, { timeoutMs: 600_000 })
       logOp({ op: 'voice.send', ok: r.ok })
       return r
