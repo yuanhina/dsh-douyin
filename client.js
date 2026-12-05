@@ -269,6 +269,26 @@ window.__ModuleLoader__.load({
           )
         ),
         h('div', card,
+          h('div', label, '现状（v2.0.4）'),
+          h('div', { style: { fontSize: 12, lineHeight: '20px', opacity: 0.85 } },
+            h('div', null, '· 可自动：私信收发、看图/表情、收件箱叫醒、窗口保活与守护'),
+            h('div', null, '· 需下令：评论 / @（首次要人工过验证）、发视频、刷推荐、发文件、幻灯片、语音条'),
+            h('div', null, '· 外部依赖：Edge、Python 3（curl_cffi + Pillow）、ffmpeg；语音条还额外需要本机 TTS 服务（ttsUrl，未配则报 tts-not-configured）'),
+            h('div', null, '· 已知限制：私信视频只能取封面帧；抖音改版会失效；冷启动约 18 秒')
+          )
+        ),
+
+        h('div', card,
+          h('div', label, '免责声明'),
+          h('div', { style: { fontSize: 12, lineHeight: '20px', opacity: 0.8 } },
+            h('div', null, '1. 本插件是个人使用的页面自动化工具，与抖音官方无关；自动化操作可能触发平台风控、安全验证或功能限制，账号风险由使用者自负。'),
+            h('div', null, '2. 请遵守抖音用户协议与当地法律：不要群发、刷量、骚扰、抓取他人隐私数据。'),
+            h('div', null, '3. 插件不保存账号密码、不导出登录态；登录信息只在你自己本机的 Edge profile 里。'),
+            h('div', null, '4. 私信可能偶发丢失（服务端有记录、对方没收到），重要内容请勿只发一次。'),
+            h('div', null, '5. 页面结构一变，部分功能就会失效，需要更新版本或改选择器。')
+          )
+        ),
+        h('div', card,
           h('div', label, '最近操作'),
           (st && st.recent && st.recent.length)
             ? h('div', null, ...st.recent.map((o, i) => h('div', {
