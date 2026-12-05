@@ -24,7 +24,7 @@ export const name = 'dsh-douyin'
 export const inject = ['webServer', 'tools']
 export const optional = ['agents']
 
-export const PLUGIN_VERSION = '1.1.0'
+export const PLUGIN_VERSION = '1.1.1'
 
 /** 已注册工具名（状态页用来核对工具真的挂上了） */
 const REGISTERED = []
@@ -258,6 +258,13 @@ async function statusSnapshot() {
     cookie: cookieState(),
     login: await browserLogin((readConfig()).port),
     peer: currentPeer(),
+    usage: [
+      '私信（发/读/图片/表情）：可以自动，但发信只在用户明确要求时；不得群发。',
+      '评论 / @ 人：第一次会被抖音安全验证拦住，验证码插件点不了，需要用户手动过一次；之后能连续操作。仍然必须用户下指令。',
+      '刷视频 / 推视频 / 发视频：靠 tools/douyin 里的脚本执行，必须用户下指令。',
+      '群发、刷量：不做。',
+      '一句话：能干的事不少，但没有一件是插件自己就去干的。'
+    ],
     inbound: readConfig().inbound,
     keepAliveMinutes: readConfig().keepAliveMinutes,
     inbox: (() => { try { return { lines: fs.readFileSync(INBOX, 'utf8').split('\n').filter(Boolean).length, lastAt: (readJson(INBOUND_STATE, {}) || {}).lastAt || '' } } catch { return { lines: 0, lastAt: '' } } })(),
@@ -646,14 +653,14 @@ export function apply(ctx) {
 
   reg({
     name: 'douyin_status',
-    description: '抖音通道状态：Edge 路径、脚本是否齐、端口开没开、最近操作。只读。',
+    description: '抖音通道状态：Edge 路径、脚本是否齐、端口开没开、登录态、锁定对象、收件箱，以及 usage（这个插件允许/不允许做什么）。只读，随时可调。',
     parameters: schema({}),
     async execute() { return await statusSnapshot() }
   })
 
   reg({
     name: 'douyin_dm_send',
-    description: '用本机可见的 Edge 窗口给抖音好友发一条私信。只有用户明确要求时才调用；不允许主动私聊别人。',
+    description: '用本机可见的 Edge 窗口给抖音好友发一条私信。**只在用户明确要求时调用**；不得主动私聊、不得群发。锁定了会话对象时只能发给那个人。发之前要在 why 里写清原因（会记账）。窗口关着会自动起窗，冷启动约 15-20 秒。',
     parameters: schema({
       text: { type: 'string', description: '要发送的正文（纯文本）' },
       to: { type: 'string', description: '收件人昵称（不传就用设置里的默认昵称）' },
@@ -665,7 +672,7 @@ export function apply(ctx) {
 
   reg({
     name: 'douyin_dm_read',
-    description: '读最近 N 条私信（对方昵称、时间、文本、是否带附件）。只读。',
+    description: '读最近 N 条私信（对方 uid、时间、文本）。只读，随时可调。锁定对象后只读那个人。收件箱轮询会自动叫醒会话，一般不需要主动调这个。',
     parameters: schema({
       limit: { type: 'number', description: '最多读几条，默认 20，上限 50' }
     }),
@@ -674,7 +681,7 @@ export function apply(ctx) {
 
   reg({
     name: 'douyin_media_fetch',
-    description: '把对方最近发来的图片（或表情包）抓到本地，返回文件路径，便于看图。只读。',
+    description: '把对方最近发来的图片或表情原图抓到本地，返回文件路径供你看图。只读。只在用户提到图/表情、或确实需要看内容时调。',
     parameters: schema({
       kind: { type: 'string', enum: ['image', 'emoji'], description: 'image=聊天图片，emoji=表情原图' }
     }),
@@ -683,21 +690,21 @@ export function apply(ctx) {
 
   reg({
     name: 'douyin_cookie_refresh',
-    description: '把浏览器里当前登录态的抖音 cookie 同步到插件（读私信要用 cdookie）。窗口里登录后调一次即可。'.split('cdookie').join('ookie'),
+    description: '把浏览器里当前登录态的抖音 cookie 同步到插件（读私信要用）。用户登录后调一次即可；读信发现 cookie 缺失时会自动同步。',
     parameters: schema({}),
     async execute() { return refreshCookie() }
   })
 
   reg({
     name: 'douyin_inbox_check',
-    description: '收件箱：手动抓一次新私信，有新的就写进 inbox.jsonl 并叫醒当前会话。定时轮询由插件自己做（默认 10 秒）。',
+    description: '收件箱：手动抓一次新私信，有新的就写进 inbox.jsonl 并叫醒当前会话。定时轮询由插件自己做（间隔可在设置页调，最小 5 秒），平时不用手动调。',
     parameters: schema({}),
     async execute() { return inboundOnce(ctx) }
   })
 
   reg({
     name: 'douyin_peer_list',
-    description: '列出最近的抖音会话（对方 uid、最后一条、时间），用来挑要锁定的对象。只读。',
+    description: '列出最近的抖音会话（对方 uid、最后一条、时间），用来挑要锁定的对象。只读。注意：**两个账号之间必须先有对话记录**，否则列表里不会出现。',
     parameters: schema({
       limit: { type: 'number', description: '看几个会话，默认 10，上限 30' }
     }),
@@ -706,7 +713,7 @@ export function apply(ctx) {
 
   reg({
     name: 'douyin_peer_bind',
-    description: '锁定会话对象：昵称必填（发信靠它），uid 可选（只在读信时用来精确过滤）。昵称会做可解析校验。',
+    description: '锁定会话对象：昵称必填（发信靠它），uid 可选。会做可解析校验。**只在用户指定了「跟谁聊」时才调**，别自己挑人。',
     parameters: schema({
       nick: { type: 'string', description: '对方在私信列表里显示的名字（必填）' },
       uid: { type: 'string', description: '对方 uid（可选；填了读信只读这个人）' }
@@ -716,14 +723,14 @@ export function apply(ctx) {
 
   reg({
     name: 'douyin_peer_unbind',
-    description: '解除会话对象锁定（之后发信必须每次指定收件人）。',
+    description: '解除会话对象锁定（之后发信必须每次指定收件人）。只在用户要求换人/取消锁定时调。',
     parameters: schema({}),
     async execute() { return toolPeerUnbind() }
   })
 
   reg({
     name: 'douyin_window',
-    description: '起/关那个带调试端口的可见 Edge 窗口（发消息前工具会自动保证它在）。',
+    description: '起/关那个带调试端口的可见 Edge 窗口（发消息前会自动保证它在，一般不用手动调）。关窗会中断下次发信的即时性。',
     parameters: schema({
       action: { type: 'string', enum: ['open', 'close'], description: 'open=起窗口，close=关窗口' }
     }),
