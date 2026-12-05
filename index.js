@@ -24,7 +24,7 @@ export const name = 'dsh-douyin'
 export const inject = ['webServer', 'tools']
 export const optional = ['agents']
 
-export const PLUGIN_VERSION = '1.3.0'
+export const PLUGIN_VERSION = '2.0.0'
 
 /** 已注册工具名（状态页用来核对工具真的挂上了） */
 const REGISTERED = []
@@ -424,6 +424,36 @@ function readConversations(limit = 10) {
 }
 
 
+
+/* ── 统一入口：所有脚本调用都走 tools/douyin/bin.mjs（参数只写一处） ── */
+
+function binFile() {
+  return path.join(toolsDir(), 'bin.mjs')
+}
+
+/** 调 bin.mjs 的一个 verb，返回它最后一行 JSON */
+function runBin(args, { timeoutMs = 240_000 } = {}) {
+  const bin = binFile()
+  if (!fs.existsSync(bin)) return Promise.resolve({ ok: false, error: 'bin-missing', hint: '找不到 tools/douyin/bin.mjs' })
+  return new Promise((resolve) => {
+    const child = spawn(process.execPath, [bin, ...args], {
+      cwd: path.dirname(toolsDir()), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true
+    })
+    let so = ''
+    let se = ''
+    const timer = setTimeout(() => { try { child.kill() } catch { /* 已退 */ } resolve({ ok: false, error: 'timeout', hint: 'bin.mjs 超时' }) }, timeoutMs)
+    child.stdout.on('data', (d) => { so += String(d) })
+    child.stderr.on('data', (d) => { se += String(d) })
+    child.on('error', (e) => { clearTimeout(timer); resolve({ ok: false, error: 'spawn-failed', hint: String((e && e.message) || e) }) })
+    child.on('close', () => {
+      clearTimeout(timer)
+      const parsed = parseLastJson(so)
+      if (parsed) return resolve(parsed)
+      resolve({ ok: false, error: 'no-result', hint: (se || so).slice(0, 300) })
+    })
+  })
+}
+
 /* ── 收件箱：定时抓新私信并叫醒会话 ─────────────────────── */
 
 /** 收件箱消息的前缀：设置里 label 决定「XX在抖音说：」 */
@@ -513,6 +543,7 @@ function startInbox(ctx) {
   let timer = null
   const tick = async () => {
     if (stopped) return
+    try { guardWindow() } catch { /* 守护失败不影响收件箱 */ }
     try { await inboundOnce(ctx) } catch { /* 下一轮再说 */ }
     if (!stopped) timer = setTimeout(tick, everyMs())
   }
@@ -555,76 +586,84 @@ function opsShouldInject(sessionId, messageCount) {
   return n % OPS_EVERY === 0
 }
 
+
+/** 窗口守护：keep 文件在不在、idle-close 在不在；崩了记一笔（不自动反复起窗） */
+let windowWasUp = null
+function guardWindow() {
+  const cfg = readConfig()
+  const up = portOpen(cfg.port)
+  if (up) {
+    const wsRoot = path.dirname(path.dirname(toolsDir(cfg)))
+    const keep = path.join(wsRoot, '_douyin', '.keep-until')
+    try {
+      if (!fs.existsSync(keep)) {
+        touchKeepAlive(cfg)
+        logOp({ op: 'guard.keep', ok: true })
+      }
+    } catch { /* 忽略 */ }
+    // idle-close 掉线就补一个（它退出时会删 keep）
+    try {
+      const ps = execFileSync('powershell', ['-NoProfile', '-Command',
+        "(Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" | Where-Object { $_.CommandLine -match 'idle-close' } | Measure-Object).Count"
+      ], { encoding: 'utf8', timeout: 8000 })
+      if (Number(String(ps).trim()) === 0) {
+        spawn(process.execPath, [path.join(toolsDir(cfg), 'idle-close.mjs')], {
+          cwd: path.dirname(toolsDir(cfg)), detached: true, stdio: 'ignore', windowsHide: true
+        }).unref()
+        logOp({ op: 'guard.closer', ok: true, note: 'idle-close 不在，已补起' })
+      }
+    } catch { /* 忽略 */ }
+  } else if (windowWasUp === true) {
+    logOp({ op: 'guard.window-lost', ok: false, note: '窗口从开着变成没了（多半是 Edge 崩了）' })
+  }
+  windowWasUp = up
+}
+
 /* ── 工具本体 ─────────────────────────────────────────────── */
 
 async function toolSend({ text, to, why }) {
   const cfg = readConfig()
-  if (!cfg.allowSend) {
-    return { ok: false, error: 'send-disabled', hint: '设置页里「允许发私信」是关着的；要发先开。' }
-  }
+  if (!cfg.allowSend) return { ok: false, error: 'send-disabled', hint: '设置页里「允许发私信」是关着的' }
   const body = String(text || '').trim()
-  if (!body) return { ok: false, error: 'empty-text', hint: '要发的内容是空的。' }
+  if (!body) return { ok: false, error: 'empty-text', hint: '要发的内容是空的' }
   const locked = currentPeer(cfg)
   const asked = String(to || '').trim()
   if (locked && asked && asked !== locked.nick) {
-    return { ok: false, error: 'peer-locked', hint: `当前锁定的是「${locked.nick}」，要发给别人先在设置页解除锁定` }
+    return { ok: false, error: 'peer-locked', hint: '当前锁定的是「' + locked.nick + '」，要发给别人先解除锁定' }
   }
   const nick = String(asked || (locked && locked.nick) || '').trim()
-  if (!nick) return { ok: false, error: 'no-recipient', hint: '还没锁定会话对象：设置页里填 uid + 昵称绑定一次。' }
+  if (!nick) return { ok: false, error: 'no-recipient', hint: '还没锁定会话对象' }
   const reason = String(why || '').trim() || '用户要求发这条私信'
-  const win = await ensureWindow(cfg)
-  if (!win.ok) return win
-  const r = await runScript('dm.mjs', [body, nick, String(cfg.port), '--why', reason], { timeoutMs: 200_000 })
+  const r = await runBin(['send', body, '--to', nick, '--why', reason], { timeoutMs: 240_000 })
   if (r.ok) touchKeepAlive(cfg)
-  logOp({ op: 'dm.send', to: nick, ok: r.ok, chars: body.length, error: r.error || '', windowStarted: Boolean(win.started) })
-  return r.ok ? { ok: true, data: { to: nick, sent: true, windowStarted: Boolean(win.started), detail: r } } : r
+  logOp({ op: 'dm.send', to: nick, ok: r.ok, chars: body.length, via: 'bin', error: r.error || '' })
+  return r.ok ? { ok: true, data: { to: nick, sent: true, detail: r } } : r
 }
 
 async function toolRead({ limit }) {
   const cfg = readConfig()
   const locked = currentPeer(cfg)
-  const ck = cookieState()
-  const go = () => readConversations(limit).then((r) => {
-    if (!r.ok) return r
-    const convs = locked && locked.uid ? r.data.conversations.filter((c) => c.uid === locked.uid) : r.data.conversations
-    const flat = []
-    for (const c of convs) for (const m of c.messages) flat.push({ ...m, peer: locked ? locked.nick : c.uid, text: (m.text && m.text.trim()) ? m.text : '[图片/表情/卡片·需要我去取]' })
-    touchKeepAlive(cfg)
-    logOp({ op: 'dm.read', ok: true, conversations: convs.length, count: flat.length })
-    return { ok: true, messages: flat, conversations: convs.map((c) => ({ uid: c.uid, nick: locked && locked.uid === c.uid ? locked.nick : '', lastAt: c.lastAt, lastText: c.lastText })) }
-  })
-  if (!ck.exists) {
-    const win = await ensureWindow(cfg)
-    if (!win.ok) return win
-    const x = await refreshCookie(cfg.port)
-    if (!x.ok) return x
-  }
-  return go()
+  const n = Math.max(1, Math.min(50, Number(limit) || 20))
+  const r = await runBin(['read', '--limit', String(n)], { timeoutMs: 90_000 })
+  if (!r.ok) return r
+  const convs = r.conversations || []
+  const picked = locked && locked.uid ? convs.filter((c) => c.uid === locked.uid) : convs
+  const flat = []
+  for (const c of picked) for (const m of c.messages) flat.push({ ...m, peer: (locked && locked.uid === c.uid) ? locked.nick : c.uid })
+  touchKeepAlive(cfg)
+  logOp({ op: 'dm.read', ok: true, conversations: picked.length, count: flat.length, via: 'bin' })
+  return { ok: true, messages: flat, conversations: picked.map((c) => ({ uid: c.uid, nick: (locked && locked.uid === c.uid) ? locked.nick : '', messageCount: c.messageCount })) }
 }
 
-/** 列出最近会话（uid + 最后一条），用来挑锁定对象。 */
-function toolPeerList({ limit }) {
-  return readConversations(limit || 10).then((r) => {
-    if (!r.ok) return r
-    return {
-      ok: true,
-      data: {
-        myUid: r.data.myUid,
-        conversations: r.data.conversations.map((c) => ({ uid: c.uid, messageCount: c.messageCount, lastAt: c.lastAt, lastText: c.lastText }))
-      }
-    }
-  })
-}
-
-function toolMedia({ kind }) {
+async function toolMedia({ kind }) {
   const cfg = readConfig()
-  const script = String(kind) === 'emoji' ? 'dm-emoji.mjs' : 'dm-media.mjs'
+  const k = String(kind) === 'emoji' ? 'emoji' : 'image'
   const locked = currentPeer(cfg)
-  const args = [(locked && locked.nick) || '', String(cfg.port)]
-  return runScript(script, args, { timeoutMs: 200_000 }).then((r) => {
-    logOp({ op: 'media.fetch', kind: String(kind || 'image'), ok: r.ok })
-    return r.ok ? { ok: true, data: r } : r
-  })
+  const args = ['media', '--kind', k]
+  if (k === 'image' && locked) args.push('--to', locked.nick)
+  const r = await runBin(args, { timeoutMs: 240_000 })
+  logOp({ op: 'media.fetch', kind: k, ok: r.ok, via: 'bin' })
+  return r.ok ? { ok: true, data: r } : r
 }
 
 function toolWindow({ action }) {
@@ -760,6 +799,108 @@ export function apply(ctx) {
     parameters: schema({}),
     async execute() {
       return { ok: true, index: OPS_TEXT || '（ops-index.md 缺失）', compact: opsCompact() }
+    }
+  })
+
+  reg({
+    name: 'douyin_comment',
+    description: '在抖音当前视频下发一条评论。**必须用户明确要求**；第一次会被安全验证拦住，需要用户手动过一次（验证码插件点不了）。',
+    parameters: schema({ text: { type: 'string', description: '评论正文' } }, ['text']),
+    async execute(args) { return runBin(['comment', String((args && args.text) || '')], { timeoutMs: 240_000 }) }
+  })
+
+  reg({
+    name: 'douyin_feed_scan',
+    description: '扫抖音推荐流，返回候选视频清单（昵称/文案/时长/点赞等）。只读。必须用户要求才刷。',
+    parameters: schema({ limit: { type: 'number', description: '扫几条，默认 10' } }),
+    async execute(args) { return runBin(['feed', '--limit', String((args && args.limit) || 10)], { timeoutMs: 300_000 }) }
+  })
+
+  reg({
+    name: 'douyin_slideshow',
+    description: '把一个抖音视频变成「按时间读得懂」的图版（抽帧→拼接，落到素材库）。必须用户要求才做。',
+    parameters: schema({ source: { type: 'string', description: '视频路径或链接' } }, ['source']),
+    async execute(args) { return runBin(['slideshow', String((args && args.source) || '')], { timeoutMs: 900_000 }) }
+  })
+
+  reg({
+    name: 'douyin_voice_note',
+    description: '把一句话做成「语音」（TTS + 封面 + 合成 mp4）并发到私信。必须用户要求才发。',
+    parameters: schema({
+      text: { type: 'string', description: '要说的话' },
+      to: { type: 'string', description: '收件人昵称（不传用锁定对象）' },
+      why: { type: 'string', description: '为什么发' },
+      rate: { type: 'string', description: '语速，如 -25%；哄睡用 -25%~-30%' },
+      cover: { type: 'string', description: '封面标题或图片路径，默认「晚安」' },
+      sub: { type: 'string', description: '封面的副标题' },
+      dry: { type: 'boolean', description: '只合成不发送' }
+    }, ['text']),
+    async execute(args) {
+      const a = args || {}
+      const cfg = readConfig()
+      const locked = currentPeer(cfg)
+      const cmd = ['voice', String(a.text || '')]
+      const to = String(a.to || (locked && locked.nick) || '')
+      if (to) cmd.push('--to', to)
+      cmd.push('--why', String(a.why || '用户要求发语音'))
+      if (a.rate) cmd.push('--rate', String(a.rate))
+      if (a.cover) cmd.push('--cover', String(a.cover))
+      if (a.sub) cmd.push('--sub', String(a.sub))
+      if (a.dry) cmd.push('--dry')
+      const r = await runBin(cmd, { timeoutMs: 600_000 })
+      logOp({ op: 'voice.send', ok: r.ok })
+      return r
+    }
+  })
+
+  reg({
+    name: 'douyin_send_file',
+    description: '把本地文件（视频/音频/图片）发到抖音私信。必须用户要求才发。',
+    parameters: schema({
+      file: { type: 'string', description: '本地文件绝对路径' },
+      to: { type: 'string', description: '收件人昵称（不传用锁定对象）' },
+      why: { type: 'string', description: '为什么发' }
+    }, ['file']),
+    async execute(args) {
+      const a = args || {}
+      const cfg = readConfig()
+      const locked = currentPeer(cfg)
+      const to = String(a.to || (locked && locked.nick) || '')
+      const cmd = ['file', String(a.file || '')]
+      if (to) cmd.push('--to', to)
+      cmd.push('--why', String(a.why || '用户要求发文件'))
+      return runBin(cmd, { timeoutMs: 300_000 })
+    }
+  })
+
+  reg({
+    name: 'douyin_at',
+    description: '（实验）发布时 @ 某人。必须用户要求；参数不稳，失败就报错。',
+    parameters: schema({
+      text: { type: 'string', description: '正文' },
+      to: { type: 'string', description: '@ 谁（昵称）' }
+    }),
+    async execute(args) {
+      const a = args || {}
+      const cmd = ['at']
+      if (a.text) cmd.push(String(a.text))
+      if (a.to) cmd.push('--to', String(a.to))
+      return runBin(cmd, { timeoutMs: 600_000 })
+    }
+  })
+
+  reg({
+    name: 'douyin_publish_video',
+    description: '（实验）发布视频作品。必须用户要求；参数不稳，失败就报错。',
+    parameters: schema({
+      file: { type: 'string', description: '视频路径' },
+      caption: { type: 'string', description: '文案' }
+    }, ['file']),
+    async execute(args) {
+      const a = args || {}
+      const cmd = ['publish', String(a.file || '')]
+      if (a.caption) cmd.push('--caption', String(a.caption))
+      return runBin(cmd, { timeoutMs: 900_000 })
     }
   })
 
