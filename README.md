@@ -1,6 +1,6 @@
 # dsh-douyin
 
-当前版本 **1.3.0** · 完整更新记录见 [CHANGELOG.md](CHANGELOG.md)
+当前版本 **2.0.1** · 完整更新记录见 [CHANGELOG.md](CHANGELOG.md)
 
 DSH（DeepSeek Harness）的**抖音私信通道**插件：在本机可见的 Edge 窗口里，收发私信、看图、看表情。
 
@@ -22,6 +22,12 @@ DSH ──工具调用──> 插件 ──CDP 点击──> 可见 Edge 窗口 
 | `douyin_peer_list` / `douyin_peer_bind` / `douyin_peer_unbind` | 锁定/解除会话对象 |
 | `douyin_cookie_refresh` | 把浏览器登录态同步成 cookie 文件（读信要用）|
 | `douyin_window` | 起/关那个带调试端口的窗口（起窗后会自动预热消息面板）|
+| `douyin_voice_note` | 一句话做成语音（TTS + 封面 + 合成 mp4 + 发送）|
+| `douyin_send_file` | 发本地文件（视频/音频/图片）|
+| `douyin_slideshow` | 视频 → 按时间读得懂的图版 |
+| `douyin_comment` | 评论（首次需人工过安全验证）|
+| `douyin_feed_scan` | 扫推荐流 |
+| `douyin_at` / `douyin_publish_video` | @ 人 / 发作品（实验性）|
 
 **收件箱**：插件定时抓新私信（间隔可调，默认 10 秒），有新消息就以「**显示名**在抖音说：…」的形式推进会话，让 agent 醒过来。显示名在设置页里填（默认「对方」）。
 
@@ -103,7 +109,7 @@ python -m pip install -r requirements.txt
 
 ## 版本与更新
 
-- 当前版本：**1.3.0**
+- 当前版本：**2.0.1**
 - 每个版本的改动（新增/修复/已知）见 [CHANGELOG.md](CHANGELOG.md)
 - 发版流程：改 `package.json` 的 version + `index.js` 的 PLUGIN_VERSION + 补 CHANGELOG → `git tag -a vX.Y.Z -m "..."` → `git push origin vX.Y.Z`
 
