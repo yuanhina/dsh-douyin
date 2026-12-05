@@ -10,7 +10,7 @@ DSH（DeepSeek Harness）的**抖音私信通道**插件：在本机可见的 Ed
 DSH ──工具调用──> 插件 ──CDP 点击──> 可见 Edge 窗口 ──> 抖音
 ```
 
-## 能做什么（v1.0）
+## 能做什么（v2.0）
 
 | 工具 | 作用 |
 |---|---|
@@ -51,6 +51,21 @@ npm install .\dsh-douyin      # 或在 package.json 里写 "@local/dsh-douyin": 
 ```
 
 然后重启 DSH。**改插件代码后必须真重启**：重载插件只重新注册工具，不重载模块与 bundle patch。
+
+## 统一入口（推荐）
+
+所有脚本调用都走一个入口，参数只写一处（插件内部也是调它）：
+
+```powershell
+node tools\douyin\bin.mjs status              # 自检
+node tools\douyin\bin.mjs read --limit 20     # 读私信（图片/表情/视频消息不会丢）
+node tools\douyin\bin.mjs send "正文" --to 昵称 --why "原因"
+node tools\douyin\bin.mjs media --kind emoji  # 取表情原图
+node tools\douyin\bin.mjs voice "晚安" --cover 晚安 --sub 明天见 --rate -25%
+node tools\douyin\bin.mjs slideshow <视频路径或链接>
+```
+
+可用 verb：`status / read / send / media / file / slideshow / voice / comment / feed / publish / at`。
 
 ## 首次配置
 
