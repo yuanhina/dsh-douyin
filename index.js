@@ -24,7 +24,15 @@ export const name = 'dsh-douyin'
 export const inject = ['webServer', 'tools']
 export const optional = ['agents']
 
-export const PLUGIN_VERSION = '2.0.4'
+// 2026-12-11 PLUGIN_VERSION_SOURCE：版本号原来是硬编码的常量，package.json 改了这里不改，
+// 接口就一直报旧版本（这次发 v2.1.0 后接口还是 2.0.4）。改成直接读自己的 package.json。
+export const PLUGIN_VERSION = (() => {
+  try {
+    return JSON.parse(fs.readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version || '0.0.0'
+  } catch {
+    return '0.0.0'
+  }
+})()
 
 /** 已注册工具名（状态页用来核对工具真的挂上了） */
 const REGISTERED = []
