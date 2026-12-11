@@ -30,7 +30,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url))
 const WS = path.dirname(path.dirname(HERE))          // tools/douyin → 工作区根
 const PORT = process.env.DOUYIN_PORT || '9222'
 const HOME = path.join(WS, '_douyin')
-const TMP = path.join(WS, '_老D', 'tmp')
+const TMP = path.join(WS, '_拾砚', 'tmp')
 const PY = path.join(HERE, '.venv', 'Scripts', 'python.exe')
 const FFMPEG = process.env.FFMPEG_PATH || path.join(os.homedir(), '.dsh', 'ffmpeg', 'ffmpeg.exe')
 // 语音合成服务地址：需要本地 TTS 桥（没配就别用 voice）

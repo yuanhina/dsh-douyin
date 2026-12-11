@@ -16,7 +16,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { execFileSync, spawn } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 export const name = 'dsh-douyin'
@@ -502,7 +502,10 @@ function deliverWake(ctx, text) {
     } catch { /* 下面统一报错 */ }
   }
   if (!target || typeof target.followup !== 'function') return { ok: false, reason: '没有可叫醒的会话' }
-  try { target.followup(makeWakeMessage(text)); return { ok: true, sessionId: String(target.id || ''), via } } catch (e) { return { ok: false, reason: String((e && e.message) || e) } }
+  // 2026-12-08 通道标记：回复前用 tools\channel.mjs last 判断该发哪里
+  // 2026-12-11 修：这一行原来用 require（ESM 里没有 require），每次都被 catch 吞掉，
+  // 等于「回复前打通道标记」从 12-08 起就没生效过。改成用顶部已 import 的 spawnSync。
+  try { spawnSync(process.execPath, [path.join(process.cwd(), 'tools', 'channel.mjs'), 'mark', 'douyin'], { stdio: 'ignore' }) } catch { }
 }
 
 /** 抓一次新私信；first=true 时只记时间点（不补历史） */

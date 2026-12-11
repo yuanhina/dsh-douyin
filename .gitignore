@@ -11,3 +11,7 @@ __pycache__/
 Thumbs.db
 .DS_Store
 .env
+*.bak-*
+*.bak
+tools/douyin/*.bak-*
+tools/douyin/*.venv*
